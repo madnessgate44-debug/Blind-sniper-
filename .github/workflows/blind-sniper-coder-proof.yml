@@ -98,5 +98,12 @@ jobs:
           echo "::notice title=DIAG1::$(printf '%s' "$DIAG1" | tr '\n' '|' | cut -c1-900)"
           echo "::notice title=DIAG2::$(printf '%s' "$DIAG2" | tr '\n' '|' | cut -c1-900)"
           echo "::notice title=DIAG3::$(printf '%s' "$DIAG3" | tr '\n' '|' | cut -c1-900)"
+          FIX=$(mktemp -d); mkdir "$FIX/work"; tar --exclude=.git -cf - . | tar -xf - -C "$FIX/work"
+          (cd "$FIX/work" && git init -q --template= -b main && git add -A && git -c user.name=x -c user.email=x@invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m fixture --no-verify) > "$FIX/fx.log" 2>&1; echo "fixture_rc=$?" >> "$FIX/fx.log"
+          chmod -R a+rX "$FIX"
+          DIAG4=$(docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m --tmpfs /scratch:rw,nosuid,noexec,size=32m,uid=65534,gid=65534,mode=0700 --mount type=bind,src="$FIX/work",dst=/work,readonly --workdir /scratch --env HOME=/tmp --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/work --env PYTHONDONTWRITEBYTECODE=1 --env PYTHONPATH=/work "$SANDBOX_IMAGE" python3 -c 'import sys,subprocess; from pathlib import Path; from scripts import blind_sniper_connector_selfcheck as sc; o=sc.run(Path("/work"),"o/r",live_public=False); print("overall=",o["overall"]); print([(c.get("check"),c.get("status")) for c in o["checks"]]); print(subprocess.run(["git","-C","/work","status","--short","--branch"],capture_output=True,text=True).stderr[:300]); print(subprocess.run(["git","-C","/work","log","-1","--oneline"],capture_output=True,text=True).stderr[:300])' 2>&1)
+          echo "=== DIAG4 fixture log ==="; cat "$FIX/fx.log"
+          echo "=== DIAG4 ==="; printf '%s\n' "$DIAG4"
+          echo "::notice title=DIAG4::$(printf '%s' "$(cat "$FIX/fx.log") $DIAG4" | tr '\n' '|' | cut -c1-1500)"
           exit 0
 
