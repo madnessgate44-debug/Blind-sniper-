@@ -1,0 +1,74 @@
+import { runSandboxed } from './coder_sandbox.js';
+
+const sandboxImage = process.env.SANDBOX_IMAGE;
+if (!sandboxImage || !sandboxImage.trim()) {
+  process.exit(2);
+}
+
+const res = await runSandboxed({
+  repoDir: process.cwd(),
+  backend: 'docker',
+  image: sandboxImage,
+  timeoutMs: 900000,
+  maxLogBytes: 4000000,
+});
+
+const verdict = res?.verdict ?? 'unknown';
+const exitCode = res?.exit_code ?? 'unknown';
+const testsRan = res?.tests_ran ?? 'unknown';
+const attested = res?.attested ?? 'unknown';
+const errStr = res?.error ? String(res.error) : 'none';
+
+process.stdout.write(
+  `BASELINE verdict=${verdict} exit_code=${exitCode} tests_ran=${testsRan} attested=${attested} error=${errStr}\n`
+);
+
+const logText = typeof res?.log === 'string' ? res.log : '';
+const logLines = logText.split(/\r?\n/);
+if (logLines.length > 0 && logLines[logLines.length - 1] === '') {
+  logLines.pop();
+}
+const last40 = logLines.slice(-40);
+for (const line of last40) {
+  process.stdout.write(`${line}\n`);
+}
+
+const attestLines = logLines.filter((line) => line.startsWith('BS_ATTEST '));
+if (attestLines.length !== 1) {
+  process.stdout.write('ATTEST_PARSE_FAILED\n');
+} else {
+  let parsed;
+  try {
+    parsed = JSON.parse(attestLines[0].slice('BS_ATTEST '.length));
+  } catch {
+    parsed = null;
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    process.stdout.write('ATTEST_PARSE_FAILED\n');
+  } else {
+    const summary = {
+      expected: parsed.expected,
+      ok: parsed.ok,
+      skipped: parsed.skipped,
+      not_a_test: parsed.not_a_test,
+    };
+    process.stdout.write(`${JSON.stringify(summary)}\n`);
+
+    const nonOkIds = [];
+    if (Array.isArray(parsed.results)) {
+      for (const item of parsed.results) {
+        if (item && typeof item === 'object' && item.outcome !== 'ok') {
+          nonOkIds.push(item.id);
+          if (nonOkIds.length >= 60) {
+            break;
+          }
+        }
+      }
+    }
+    process.stdout.write(`${JSON.stringify(nonOkIds)}\n`);
+  }
+}
+
+process.exit(0);
+
