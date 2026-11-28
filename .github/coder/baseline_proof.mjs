@@ -92,6 +92,9 @@ if (attestLines.length !== 1) {
         }
       }
       process.stdout.write(`FAILED_TEST_OUTPUT ${id}\n`);
+      const annotation = blockLines.slice(0, 60).map((l) => l.slice(0, 200)).join('\n');
+      const escaped = annotation.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').slice(0, 3500);
+      process.stdout.write(`::error title=FAILED_TEST_OUTPUT::${id}%0A${escaped}\n`);
       printedLines += 1;
       for (const line of blockLines) {
         if (printedLines >= maxTotalLines) break;
@@ -102,5 +105,5 @@ if (attestLines.length !== 1) {
   }
 }
 
-process.exit(verdict === 'pass' ? 0 : 1);
+process.exitCode = verdict === 'pass' ? 0 : 1;
 
