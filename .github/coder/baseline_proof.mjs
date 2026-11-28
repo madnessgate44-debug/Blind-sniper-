@@ -67,8 +67,40 @@ if (attestLines.length !== 1) {
       }
     }
     process.stdout.write(`${JSON.stringify(nonOkIds)}\n`);
+    const targetOutcomes = new Set(['fail', 'unattested', 'timeout', 'bad_record']);
+    const outcomeById = new Map();
+    for (const item of parsed.results || []) {
+      if (item && item.id && item.outcome !== 'skipped') {
+        outcomeById.set(item.id, item.outcome);
+      }
+    }
+    let printedLines = 0;
+    const maxTotalLines = 400;
+    for (const id of nonOkIds) {
+      if (printedLines >= maxTotalLines) break;
+      if (!targetOutcomes.has(outcomeById.get(id))) continue;
+      const startMarker = `== ${id} ==`;
+      const endPrefix = `-- ${id}:`;
+      const startIdx = logLines.findIndex((line) => line === startMarker);
+      if (startIdx === -1) continue;
+      const blockLines = [];
+      for (let i = startIdx; i < logLines.length && blockLines.length < 80; i++) {
+        const line = logLines[i];
+        blockLines.push(line);
+        if (i > startIdx && line.startsWith(endPrefix)) {
+          break;
+        }
+      }
+      process.stdout.write(`FAILED_TEST_OUTPUT ${id}\n`);
+      printedLines += 1;
+      for (const line of blockLines) {
+        if (printedLines >= maxTotalLines) break;
+        process.stdout.write(`${line.slice(0, 300)}\n`);
+        printedLines += 1;
+      }
+    }
   }
 }
 
-process.exit(0);
+process.exit(verdict === 'pass' ? 0 : 1);
 
