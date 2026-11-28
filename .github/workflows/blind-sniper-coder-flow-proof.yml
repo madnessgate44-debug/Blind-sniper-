@@ -27,11 +27,17 @@ jobs:
 
       - id: fx
         name: Create deterministic edits fixture
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
         run: |
           set -euo pipefail
+          mkdir -p "$FLOWDIR"
           node - <<'EOF'
           const fs = require('node:fs');
+          const path = require('node:path');
           const crypto = require('node:crypto');
+          const flowDir = process.env.FLOWDIR;
+          fs.mkdirSync(flowDir, { recursive: true });
           const edits = [
             {
               path: 'docs/coder-flow-proof.md',
@@ -39,7 +45,7 @@ jobs:
               newText: 'Deterministic orchestration proof fixture. Not model-authored.\n'
             }
           ];
-          fs.writeFileSync('edits.json', JSON.stringify(edits));
+          fs.writeFileSync(path.join(flowDir, 'edits.json'), JSON.stringify(edits));
           const canonical = JSON.stringify(
             edits.map((e) => ({ path: e.path, oldText: e.oldText, newText: e.newText }))
           );
@@ -50,18 +56,19 @@ jobs:
       - id: prep
         name: Prepare patch
         env:
+          FLOWDIR: ${{ runner.temp }}/flow
           EDITS_SHA256: ${{ steps.fx.outputs.edits_sha256 }}
         run: |
           set -euo pipefail
-          mkdir -p out
+          mkdir -p "$FLOWDIR/out"
           node .github/coder/coder_ci.mjs prepare \
             --repo . \
-            --edits edits.json \
+            --edits "$FLOWDIR/edits.json" \
             --edits-sha256 "$EDITS_SHA256" \
             --task-id "$TASK_ID" \
             --base-sha "${{ github.sha }}" \
-            --out out
-          PATCH_SHA=$(tr -d '[:space:]' < out/patch_sha256.txt)
+            --out "$FLOWDIR/out"
+          PATCH_SHA=$(tr -d '[:space:]' < "$FLOWDIR/out/patch_sha256.txt")
           echo "patch_sha256=$PATCH_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload patch artifact
@@ -69,14 +76,14 @@ jobs:
         with:
           name: patch
           path: |
-            out/diff.patch
-            out/patch_sha256.txt
+            ${{ runner.temp }}/flow/out/diff.patch
+            ${{ runner.temp }}/flow/out/patch_sha256.txt
 
       - name: Upload edits artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: edits
-          path: edits.json
+          path: ${{ runner.temp }}/flow/edits.json
 
   test:
     name: test
@@ -93,7 +100,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: patch
-          path: out
+          path: ${{ runner.temp }}/flow/out
 
       - name: Build sandbox image
         run: |
@@ -103,24 +110,25 @@ jobs:
 
       - name: Run untrusted tests in sandbox
         env:
+          FLOWDIR: ${{ runner.temp }}/flow
           PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
         run: |
           set -euo pipefail
-          mkdir -p out
+          mkdir -p "$FLOWDIR/out"
           node .github/coder/coder_ci.mjs test \
             --repo . \
-            --patch out/diff.patch \
+            --patch "$FLOWDIR/out/diff.patch" \
             --patch-sha256 "$PATCH_SHA256" \
             --backend docker \
             --image "$SANDBOX_IMAGE" \
-            --out out
+            --out "$FLOWDIR/out"
 
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-log
-          path: out/test.log
+          path: ${{ runner.temp }}/flow/out/test.log
           if-no-files-found: ignore
 
   publish:
@@ -140,16 +148,18 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: edits
+          path: ${{ runner.temp }}/flow
 
       - name: Download test log
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true
         with:
           name: test-log
-          path: out
+          path: ${{ runner.temp }}/flow/out
 
       - name: Publish to a local bare repository
         env:
+          FLOWDIR: ${{ runner.temp }}/flow
           EDITS_SHA256: ${{ needs.prepare.outputs.edits_sha256 }}
           PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
           BASE_SHA: ${{ github.sha }}
@@ -159,8 +169,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p out
-          touch out/test.log
+          mkdir -p "$FLOWDIR/out"
+          touch "$FLOWDIR/out/test.log"
           git init --bare "$RUNNER_TEMP/origin.git"
           if git remote get-url origin >/dev/null 2>&1; then
             git remote set-url origin "$RUNNER_TEMP/origin.git"
@@ -168,32 +178,35 @@ jobs:
             git remote add origin "$RUNNER_TEMP/origin.git"
           fi
           gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
-            --jq '[.jobs[] | select(.name=="test")][0] // {}' > out/test_job.json
+            --jq '[.jobs[] | select(.name=="test")][0] // {}' > "$FLOWDIR/out/test_job.json"
           node .github/coder/coder_ci.mjs publish \
             --repo . \
-            --edits edits.json \
+            --edits "$FLOWDIR/edits.json" \
             --edits-sha256 "$EDITS_SHA256" \
             --patch-sha256 "$PATCH_SHA256" \
             --base-sha "$BASE_SHA" \
             --task-id "$TASK_ID" \
             --run-id "$RUN_ID" \
             --run-attempt "$RUN_ATTEMPT" \
-            --test-job-json out/test_job.json \
-            --test-log out/test.log \
-            --out out
+            --test-job-json "$FLOWDIR/out/test_job.json" \
+            --test-log "$FLOWDIR/out/test.log" \
+            --out "$FLOWDIR/out"
 
       - name: Verify published result
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
         run: |
           set -euo pipefail
-          if [ "$(tr -d '[:space:]' < out/published.txt)" != "yes" ]; then
+          mkdir -p "$FLOWDIR"
+          if [ "$(tr -d '[:space:]' < "$FLOWDIR/out/published.txt")" != "yes" ]; then
             echo "Published flag is not 'yes'" >&2
             exit 1
           fi
-          if ! jq -e '.tests_exit_code == 0' out/result.json >/dev/null; then
+          if ! jq -e '.tests_exit_code == 0' "$FLOWDIR/out/result.json" >/dev/null; then
             echo "tests_exit_code is not 0" >&2
             exit 1
           fi
-          BR=$(jq -r .branch out/result.json)
+          BR=$(jq -r .branch "$FLOWDIR/out/result.json")
           if [ -z "$BR" ] || [ "$BR" = "null" ]; then
             echo "Missing branch in out/result.json" >&2
             exit 1
@@ -205,12 +218,12 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$STAT_OUT"
-          DIFF_STAT_ONE_LINE=$(jq -r .diff_stat out/result.json | tr '\n' '|')
+          DIFF_STAT_ONE_LINE=$(jq -r .diff_stat "$FLOWDIR/out/result.json" | tr '\n' '|')
           echo "::notice title=FLOWPROOF::branch=$BR published=yes tests_exit_code=0 diff_stat=$DIFF_STAT_ONE_LINE"
 
       - name: Upload flow result artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flow-result
-          path: out/result.json
+          path: ${{ runner.temp }}/flow/out/result.json
 
