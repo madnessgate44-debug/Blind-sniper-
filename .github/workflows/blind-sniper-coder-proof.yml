@@ -24,8 +24,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Pull sandbox image
-        run: docker pull "$SANDBOX_IMAGE"
+      - name: Build sandbox image
+        run: |
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
 
       - name: Check tool versions
         run: node --version && docker --version
@@ -44,8 +46,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Pull sandbox image
-        run: docker pull "$SANDBOX_IMAGE"
+      - name: Build sandbox image
+        run: |
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
 
       - name: Run baseline proof
         run: node .github/coder/baseline_proof.mjs
@@ -61,19 +65,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Pull sandbox image
-        run: docker pull "$SANDBOX_IMAGE"
+      - name: Build sandbox image
+        run: |
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
 
       - name: Plain unittest discover with same container flags
         run: |
           set +e
           set -uo pipefail
-          docker run --rm --network none --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 512m --tmpfs /tmp:rw,nosuid,noexec,size=64m --mount type=bind,src="$PWD",dst=/work,readonly --workdir /work --env PYTHONDONTWRITEBYTECODE=1 --env HOME=/tmp "$SANDBOX_IMAGE" python3 -m unittest discover -v -s tests > plain.log 2>&1; echo "PLAIN exit=$?"
+          docker run --rm --network none --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 512m --tmpfs /tmp:rw,nosuid,noexec,size=64m --tmpfs /scratch:rw,nosuid,noexec,size=32m --mount type=bind,src="$PWD",dst=/work,readonly --workdir /scratch --env PYTHONDONTWRITEBYTECODE=1 --env HOME=/tmp --env PYTHONPATH=/work/tests:/work "$SANDBOX_IMAGE" python3 -m unittest discover -v -s /work/tests -t /work > plain.log 2>&1; echo "PLAIN exit=$?"
           echo "PLAIN summary:"
           grep -E '^Ran |^OK|^FAILED' plain.log || true
           echo "PLAIN problem tests:"
           grep -E -A14 '^(ERROR|FAIL): ' plain.log || true
           echo "TOOLS in image:"
           docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m "$SANDBOX_IMAGE" sh -c 'command -v git || echo no-git; command -v node || echo no-node; python3 -V' || true
+          echo "::notice title=tools::$(docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m "$SANDBOX_IMAGE" sh -c 'command -v git; command -v node; python3 -V' 2>&1 | tr '\n' ' ')"
           exit 0
 
