@@ -151,7 +151,7 @@ export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, ex
         '--tmpfs',
         '/tmp:rw,nosuid,noexec,size=64m',
         '--tmpfs',
-        '/scratch:rw,nosuid,noexec,size=32m',
+        '/scratch:rw,nosuid,noexec,size=32m,uid=65534,gid=65534,mode=0700',
         '--mount',
         `type=bind,src=${treeDir},dst=/work,readonly`,
         '--mount',
