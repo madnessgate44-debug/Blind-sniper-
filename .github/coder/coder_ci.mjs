@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { applyEditsInTree, buildArtifacts, checkPatchPaths } from './coder_runner.js';
-import { runSandboxed } from './coder_sandbox.js';
+import { runSandboxed, enumerateBaseline } from './coder_sandbox.js';
 
 const TASK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -340,6 +340,22 @@ async function handleTest(args) {
     fail(6, pathCheck && pathCheck.detail ? pathCheck.detail : 'Patch path validation failed');
   }
 
+  const baseline = await enumerateBaseline({
+    repoDir,
+    backend,
+    image,
+  });
+  if (!baseline || !baseline.ok) {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, 'test_verdict.txt'), 'infra_error\n', 'utf8');
+    fs.writeFileSync(path.join(outDir, 'test.log'), baseline && typeof baseline.log === 'string' ? baseline.log : '', 'utf8');
+    process.stderr.write('Baseline enumeration failed\n');
+    process.exit(9);
+  }
+
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, 'baseline_manifest.json'), JSON.stringify({ ids: baseline.ids }), 'utf8');
+
   try {
     runGit(repoDir, ['apply', patchFile], { stdio: 'pipe' });
   } catch {
@@ -350,6 +366,7 @@ async function handleTest(args) {
     repoDir,
     backend,
     image,
+    manifestIds: baseline.ids,
   });
 
   const sanitizedLog = sandboxRes && typeof sandboxRes.log === 'string' ? sandboxRes.log : '';
