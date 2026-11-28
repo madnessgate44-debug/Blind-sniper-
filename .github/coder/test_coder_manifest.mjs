@@ -331,6 +331,10 @@ test('3) runSandboxed with fake spawn verifies manifest mount and attestation ve
         'utf8',
       );
       observedManifestData = JSON.parse(raw);
+      const dirMode = fs.statSync(manifestDir).mode & 0o777;
+      assert.equal(dirMode & 0o055, 0o055, 'manifest dir must be readable and traversable by the sandbox user');
+      const fileMode = fs.statSync(path.join(manifestDir, 'manifest.json')).mode & 0o777;
+      assert.equal(fileMode & 0o044, 0o044, 'manifest.json must be readable by the sandbox user');
 
       return makeFakeProc({
         stdoutLines: [sc.attest],
