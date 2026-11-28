@@ -415,7 +415,15 @@ export async function runSandboxed({
           },
         );
       } catch {
-        // Best-effort minimal git fixture; ignore errors.
+        return {
+          exit_code: null,
+          timed_out: false,
+          log: '',
+          backend: effectiveBackend,
+          tests_ran: 0,
+          verdict: 'infra_error',
+          error: 'git fixture setup failed',
+        };
       }
     }
 
