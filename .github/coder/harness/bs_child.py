@@ -42,8 +42,15 @@ def _flatten_tests(suite: unittest.TestSuite) -> list[unittest.TestCase]:
     return leaves
 
 
+def _setup_sys_path(tests_root: str) -> None:
+    repo_root = os.path.dirname(os.path.abspath(tests_root))
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    if tests_root not in sys.path:
+        sys.path.insert(0, tests_root)
+
+
 def main() -> int:
-    nonce = sys.stdin.readline().rstrip("\r\n")
     raw_fd = os.environ.get("BS_RESULT_FD")
     if "BS_RESULT_FD" in os.environ:
         del os.environ["BS_RESULT_FD"]
@@ -55,6 +62,19 @@ def main() -> int:
         except ValueError:
             result_fd = None
 
+    if len(sys.argv) >= 3 and sys.argv[1] == "--enumerate":
+        tests_root = sys.argv[2]
+        _setup_sys_path(tests_root)
+        suite = unittest.defaultTestLoader.discover(tests_root)
+        leaves = _flatten_tests(suite)
+        ids = [leaf.id() for leaf in leaves]
+        if result_fd is not None:
+            line = (json.dumps({"ids": ids}, separators=(",", ":")) + "\n").encode("utf-8")
+            _write_all(result_fd, line)
+        return 0
+
+    nonce = sys.stdin.readline().rstrip("\r\n")
+
     if len(sys.argv) < 3:
         _emit_record(result_fd, nonce, "", "fail", 0)
         return 1
@@ -63,12 +83,15 @@ def main() -> int:
     test_id = sys.argv[2]
 
     try:
-        if tests_root not in sys.path:
-            sys.path.insert(0, tests_root)
+        _setup_sys_path(tests_root)
 
         loader = unittest.defaultTestLoader
         suite = loader.loadTestsFromName(test_id)
         leaves = _flatten_tests(suite)
+
+        if len(leaves) == 0:
+            _emit_record(result_fd, nonce, test_id, "not_a_test", 0)
+            return 0
 
         if len(leaves) != 1:
             _emit_record(result_fd, nonce, test_id, "fail", 0)
@@ -96,6 +119,18 @@ def main() -> int:
 
         if passed:
             _emit_record(result_fd, nonce, test_id, "ok", 1)
+            return 0
+
+        is_skipped = (
+            run_res.wasSuccessful()
+            and run_res.testsRun == 1
+            and skipped_count == 1
+            and xfail_count == 0
+            and upass_count == 0
+        )
+
+        if is_skipped:
+            _emit_record(result_fd, nonce, test_id, "skipped", 1)
             return 0
 
         _emit_record(result_fd, nonce, test_id, "fail", run_res.testsRun)
