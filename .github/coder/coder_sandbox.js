@@ -1,0 +1,434 @@
+/**
+ * Sandboxed test runner for untrusted model-generated code using `docker` or `bwrap`.
+ *
+ * Security vs. Quality Note:
+ * The `tests_ran` guard (parsing `Ran N test(s) in ...` from the sanitized log) is a
+ * QUALITY guard intended to catch empty test discovery or early exits before tests run.
+ * It is NOT a security boundary: untrusted code executing inside the sandbox can always
+ * spoof log lines or manipulate its own test output. The real security boundary is
+ * enforced externally by the container/namespace isolation (`--network none`, read-only
+ * mounts, unshared namespaces, dropped capabilities, cleared environment, and host-side
+ * timeouts/process-group kills) so untrusted code cannot modify trusted host files,
+ * reach secrets/workflow channels, or escape isolation.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+
+const DOCKER_IMAGE_RE = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
+const SANDBOX_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * Sanitize log text for safe storage and CI log output.
+ */
+export function sanitizeLog(str, maxBytes = 200000) {
+  const input = typeof str === 'string' ? str : String(str ?? '');
+  const limit = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : 200000;
+
+  // Normalize line endings by stripping \r first, then strip ANSI/CSI/OSC escape
+  // sequences and stray ESC characters, plus control chars except \n (0x0a) and \t (0x09).
+  let cleaned = input.replace(/\r/g, '');
+  // OSC sequences: ESC ] ... (BEL or ST)
+  cleaned = cleaned.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+  // CSI sequences: ESC [ ... final byte
+  cleaned = cleaned.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  // Two-byte ESC sequences
+  cleaned = cleaned.replace(/\x1b[@-Z\\-_]/g, '');
+  // Any remaining ESC and other ASCII/C1 control characters except \n and \t
+  cleaned = cleaned.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+
+  // Neutralize GitHub Actions workflow commands / log commands on lines whose
+  // trimmed-left text starts with '::' or '##[' while preserving leading whitespace.
+  cleaned = cleaned
+    .split('\n')
+    .map((line) => {
+      const match = /^([ \t]*)(::|##\[)/.exec(line);
+      if (!match) return line;
+      const leadingWs = match[1];
+      return `${leadingWs}[neutralized] ${line.slice(leadingWs.length)}`;
+    })
+    .join('\n');
+
+  // Ensure valid UTF-16 string (replaces lone surrogates with U+FFFD).
+  cleaned = cleaned.toWellFormed();
+
+  const totalBytes = Buffer.byteLength(cleaned, 'utf8');
+  if (totalBytes <= limit) {
+    return cleaned;
+  }
+
+  // Cut at or before `limit` UTF-8 bytes without splitting a multi-byte character.
+  let endIndex = cleaned.length;
+  while (endIndex > 0 && Buffer.byteLength(cleaned.slice(0, endIndex), 'utf8') > limit) {
+    endIndex = Math.max(0, Math.floor((endIndex * limit) / Math.max(1, Buffer.byteLength(cleaned.slice(0, endIndex), 'utf8'))) - 1);
+  }
+  while (endIndex < cleaned.length && Buffer.byteLength(cleaned.slice(0, endIndex + 1), 'utf8') <= limit) {
+    endIndex += 1;
+  }
+  while (endIndex > 0 && Buffer.byteLength(cleaned.slice(0, endIndex), 'utf8') > limit) {
+    endIndex -= 1;
+  }
+
+  return `${cleaned.slice(0, endIndex).toWellFormed()}\n[truncated]\n`;
+}
+
+/**
+ * Build validated command and argument list for `docker` or `bwrap`.
+ */
+export function buildSandboxArgv({ backend, treeDir, image, name, extraEnv } = {}) {
+  void extraEnv; // Explicitly ignored; fixed environment only.
+
+  if (backend !== 'docker' && backend !== 'bwrap') {
+    throw new Error(`Invalid backend: ${String(backend)}`);
+  }
+
+  if (typeof treeDir !== 'string' || !path.isAbsolute(treeDir) || /[,=\r\n]/.test(treeDir)) {
+    throw new Error(`Invalid treeDir: ${String(treeDir)}`);
+  }
+
+  if (typeof name !== 'string' || !SANDBOX_NAME_RE.test(name)) {
+    throw new Error(`Invalid sandbox name: ${String(name)}`);
+  }
+
+  const testCmd = ['python3', '-m', 'unittest', 'discover', '-v', '-s', 'tests'];
+
+  if (backend === 'docker') {
+    if (typeof image !== 'string' || !DOCKER_IMAGE_RE.test(image)) {
+      throw new Error(`Invalid docker image (sha256 digest required): ${String(image)}`);
+    }
+
+    return {
+      cmd: 'docker',
+      args: [
+        'run',
+        '--rm',
+        '--name',
+        name,
+        '--network',
+        'none',
+        '--user',
+        '65534:65534',
+        '--read-only',
+        '--cap-drop',
+        'ALL',
+        '--security-opt',
+        'no-new-privileges',
+        '--pids-limit',
+        '256',
+        '--memory',
+        '512m',
+        '--memory-swap',
+        '512m',
+        '--cpus',
+        '1',
+        '--tmpfs',
+        '/tmp:rw,nosuid,noexec,size=64m',
+        '--mount',
+        `type=bind,src=${treeDir},dst=/work,readonly`,
+        '--workdir',
+        '/work',
+        '--env',
+        'PYTHONDONTWRITEBYTECODE=1',
+        '--env',
+        'HOME=/tmp',
+        image,
+        ...testCmd,
+      ],
+    };
+  }
+
+  // backend === 'bwrap'
+  const args = [
+    '--unshare-all',
+    '--die-with-parent',
+    '--new-session',
+    '--cap-drop',
+    'ALL',
+    '--clearenv',
+    '--setenv',
+    'PATH',
+    '/usr/local/bin:/usr/bin:/bin',
+    '--setenv',
+    'HOME',
+    '/tmp',
+    '--setenv',
+    'PYTHONDONTWRITEBYTECODE',
+    '1',
+    '--ro-bind',
+    '/usr',
+    '/usr',
+  ];
+
+  if (fs.existsSync('/bin')) {
+    args.push('--ro-bind', '/bin', '/bin');
+  }
+  if (fs.existsSync('/lib')) {
+    args.push('--ro-bind', '/lib', '/lib');
+  }
+  if (fs.existsSync('/lib64')) {
+    args.push('--ro-bind', '/lib64', '/lib64');
+  }
+
+  args.push(
+    '--ro-bind',
+    treeDir,
+    '/work',
+    '--proc',
+    '/proc',
+    '--dev',
+    '/dev',
+    '--tmpfs',
+    '/tmp',
+    '--chdir',
+    '/work',
+    ...testCmd,
+  );
+
+  return {
+    cmd: 'bwrap',
+    args,
+  };
+}
+
+function parseTestsRan(sanitizedLog) {
+  const lines = sanitizedLog.split('\n');
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const match = /^Ran (\d+) tests? in /.exec(lines[i]);
+    if (match) {
+      return Number.parseInt(match[1], 10);
+    }
+  }
+  return 0;
+}
+
+function computeVerdict({ exitCode, timedOut, testsRan }) {
+  if (timedOut) return 'timeout';
+  if (exitCode === null || exitCode === undefined) return 'infra_error';
+  if (exitCode === 0 && testsRan >= 1) return 'pass';
+  if (exitCode === 0 && testsRan === 0) return 'no_tests';
+  return 'fail';
+}
+
+/**
+ * Run untrusted repository tests inside an isolated sandbox.
+ */
+export async function runSandboxed({
+  repoDir,
+  backend,
+  image,
+  timeoutMs = 120000,
+  maxLogBytes = 200000,
+  spawnImpl = spawn,
+} = {}) {
+  const effectiveBackend = backend ?? 'bwrap';
+  const effectiveMaxLogBytes =
+    Number.isFinite(maxLogBytes) && maxLogBytes >= 0 ? Math.floor(maxLogBytes) : 200000;
+  const hardCapBytes = effectiveMaxLogBytes * 2;
+
+  let tempParent = null;
+  let realTreeDir = null;
+
+  try {
+    if (typeof repoDir !== 'string' || repoDir.length === 0) {
+      return {
+        exit_code: null,
+        timed_out: false,
+        log: '',
+        backend: effectiveBackend,
+        tests_ran: 0,
+        verdict: 'infra_error',
+        error: 'repoDir must be a non-empty string',
+      };
+    }
+
+    const tmpBase = fs.realpathSync(os.tmpdir());
+    tempParent = fs.mkdtempSync(path.join(tmpBase, 'bs-tree-'));
+    const copiedDir = path.join(tempParent, 'work');
+
+    fs.cpSync(repoDir, copiedDir, {
+      recursive: true,
+      filter: (src) => path.basename(src) !== '.git',
+    });
+
+    realTreeDir = fs.realpathSync(copiedDir);
+
+    const uniqueName = `bs-${crypto.randomBytes(12).toString('hex')}`;
+
+    let argv;
+    try {
+      argv = buildSandboxArgv({
+        backend: effectiveBackend,
+        treeDir: realTreeDir,
+        image,
+        name: uniqueName,
+      });
+    } catch (err) {
+      return {
+        exit_code: null,
+        timed_out: false,
+        log: '',
+        backend: effectiveBackend,
+        tests_ran: 0,
+        verdict: 'infra_error',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const childEnv = {};
+    if (typeof process.env.PATH === 'string') {
+      childEnv.PATH = process.env.PATH;
+    }
+
+    const result = await new Promise((resolve) => {
+      let settled = false;
+      let timedOut = false;
+      let spawnFailed = false;
+      let capturedBytes = 0;
+      const chunks = [];
+
+      const appendChunk = (chunk) => {
+        if (capturedBytes >= hardCapBytes) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+        const remaining = hardCapBytes - capturedBytes;
+        if (buf.byteLength <= remaining) {
+          chunks.push(buf);
+          capturedBytes += buf.byteLength;
+        } else {
+          chunks.push(buf.subarray(0, remaining));
+          capturedBytes = hardCapBytes;
+        }
+      };
+
+      let child;
+      try {
+        child = spawnImpl(argv.cmd, argv.args, {
+          env: childEnv,
+          shell: false,
+          detached: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        const rawLog = Buffer.concat(chunks).toString('utf8');
+        const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
+        resolve({
+          exit_code: null,
+          timed_out: false,
+          log: sanitized,
+          backend: effectiveBackend,
+          tests_ran: parseTestsRan(sanitized),
+          verdict: 'infra_error',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+
+      if (child.stdout) {
+        child.stdout.on('data', appendChunk);
+      }
+      if (child.stderr) {
+        child.stderr.on('data', appendChunk);
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+
+        const killGroup = () => {
+          if (typeof child.pid === 'number' && child.pid > 0) {
+            try {
+              process.kill(-child.pid, 'SIGKILL');
+            } catch {
+              try {
+                child.kill('SIGKILL');
+              } catch {
+                // Ignore if already exited.
+              }
+            }
+          }
+        };
+
+        if (effectiveBackend === 'docker') {
+          try {
+            const killer = spawnImpl('docker', ['kill', uniqueName], {
+              env: childEnv,
+              shell: false,
+              stdio: 'ignore',
+            });
+            if (killer && typeof killer.on === 'function') {
+              killer.on('error', () => {});
+              killer.on('close', killGroup);
+            } else {
+              killGroup();
+            }
+          } catch {
+            killGroup();
+          }
+        } else {
+          killGroup();
+        }
+      }, Math.max(0, Number(timeoutMs) || 0));
+
+      child.on('error', () => {
+        spawnFailed = true;
+      });
+
+      child.on('close', (code, signal) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+
+        const rawLog = Buffer.concat(chunks).toString('utf8');
+        const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
+        const testsRan = parseTestsRan(sanitized);
+
+        let exitCode = null;
+        if (!timedOut && !spawnFailed && signal === null && typeof code === 'number') {
+          if (effectiveBackend === 'docker' && (code === 125 || code === 126 || code === 127)) {
+            exitCode = null;
+          } else {
+            exitCode = code;
+          }
+        }
+
+        const verdict = computeVerdict({
+          exitCode,
+          timedOut,
+          testsRan,
+        });
+
+        resolve({
+          exit_code: exitCode,
+          timed_out: timedOut,
+          log: sanitized,
+          backend: effectiveBackend,
+          tests_ran: testsRan,
+          verdict,
+        });
+      });
+    });
+
+    return result;
+  } catch (err) {
+    return {
+      exit_code: null,
+      timed_out: false,
+      log: '',
+      backend: effectiveBackend,
+      tests_ran: 0,
+      verdict: 'infra_error',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    void realTreeDir;
+    if (tempParent) {
+      try {
+        fs.rmSync(tempParent, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+  }
+}
+
