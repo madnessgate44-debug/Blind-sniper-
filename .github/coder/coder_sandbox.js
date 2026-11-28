@@ -307,9 +307,6 @@ function parseManifestOutput(rawLog) {
       parsed,
     };
   }
-  if (parsed.ids.length < 1) {
-    return { ok: false, ids: [], errors: ['enumerate_failed', 'empty_ids'], parsed };
-  }
   return { ok: true, ids: parsed.ids, errors: [], parsed };
 }
 
