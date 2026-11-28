@@ -178,6 +178,7 @@ jobs:
           EDITS_SHA256: ${{ needs.prepare.outputs.edits_sha256 }}
           PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
           BASE_SHA: ${{ github.sha }}
+          SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           REPO: ${{ github.repository }}
@@ -200,6 +201,7 @@ jobs:
             --edits-sha256 "$EDITS_SHA256" \
             --patch-sha256 "$PATCH_SHA256" \
             --base-sha "$BASE_SHA" \
+            --source-head-sha "$SOURCE_HEAD_SHA" \
             --task-id "$TASK_ID" \
             --run-id "$RUN_ID" \
             --run-attempt "$RUN_ATTEMPT" \
