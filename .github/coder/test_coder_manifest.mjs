@@ -236,12 +236,13 @@ test('2) enumerateBaseline with fake spawn across manifest cases', async () => {
       },
     },
     {
-      name: 'empty ids',
+      name: 'empty ids with no errors is a valid empty baseline',
       stdoutLines: ['BS_MANIFEST {"version":1,"ids":[],"errors":[]}'],
       stderrLines: ['err'],
       exitCode: 0,
       assertFn: (res) => {
-        assert.equal(res.ok, false);
+        assert.equal(res.ok, true);
+        assert.deepEqual(res.ids, []);
       },
     },
   ];
