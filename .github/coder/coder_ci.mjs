@@ -162,51 +162,55 @@ function evaluateTestJobJson(jobJsonPath, expectedRunId, expectedRunAttempt, exp
     const raw = fs.readFileSync(jobJsonPath, 'utf8');
     const job = JSON.parse(raw);
     if (!job || typeof job !== 'object') {
-      return false;
+      return { ok: false, reason: 'unreadable_or_invalid_json' };
     }
 
     if (job.name !== 'test') {
-      return false;
+      return { ok: false, reason: 'job_name_not_test' };
     }
     if (job.status !== 'completed') {
-      return false;
+      return { ok: false, reason: 'job_status_not_completed' };
     }
     if (job.conclusion !== 'success') {
-      return false;
+      return { ok: false, reason: 'job_conclusion_not_success' };
     }
     if (job.run_id !== expectedRunId) {
-      return false;
+      return { ok: false, reason: 'run_id_mismatch' };
     }
     if (job.run_attempt !== expectedRunAttempt) {
-      return false;
+      return { ok: false, reason: 'run_attempt_mismatch' };
     }
     if (job.head_sha !== expectedHeadSha) {
-      return false;
+      return { ok: false, reason: 'head_sha_mismatch' };
     }
     if (!Array.isArray(job.steps)) {
-      return false;
+      return { ok: false, reason: 'steps_missing' };
     }
 
     let foundSandboxStep = false;
     for (const step of job.steps) {
       if (!step || typeof step !== 'object') {
-        return false;
+        return { ok: false, reason: 'step_malformed' };
       }
       if (step.conclusion !== 'success' && step.conclusion !== 'skipped') {
-        return false;
+        return { ok: false, reason: 'step_not_success' };
       }
       if (step.name === SANDBOX_STEP_NAME) {
         if (step.conclusion === 'success') {
           foundSandboxStep = true;
         } else {
-          return false;
+          return { ok: false, reason: 'sandbox_step_not_success' };
         }
       }
     }
 
-    return foundSandboxStep;
+    if (!foundSandboxStep) {
+      return { ok: false, reason: 'sandbox_step_missing' };
+    }
+
+    return { ok: true, reason: null };
   } catch {
-    return false;
+    return { ok: false, reason: 'unreadable_or_invalid_json' };
   }
 }
 
@@ -408,7 +412,7 @@ async function handlePublish(args) {
     'test-job-json',
     'test-log',
     'out',
-  ]);
+  ], ['source-head-sha']);
 
   const taskId = flags['task-id'];
   const editsShaArg = flags['edits-sha256'];
@@ -421,6 +425,8 @@ async function handlePublish(args) {
   validateHex64(editsShaArg, 'edits-sha256');
   validateHex64(patchShaArg, 'patch-sha256');
   validateHex40(baseShaArg, 'base-sha');
+  const sourceHeadShaArg = typeof flags['source-head-sha'] === 'string' && flags['source-head-sha'].length > 0 ? flags['source-head-sha'] : baseShaArg;
+  validateHex40(sourceHeadShaArg, 'source-head-sha');
 
   const repoDir = path.resolve(flags.repo);
   const editsFile = path.resolve(flags.edits);
@@ -496,7 +502,8 @@ async function handlePublish(args) {
     fail(6, pathCheck && pathCheck.detail ? pathCheck.detail : 'Patch path validation failed');
   }
 
-  const testOk = evaluateTestJobJson(testJobJsonFile, runIdNum, runAttemptNum, baseShaArg);
+  const testEval = evaluateTestJobJson(testJobJsonFile, runIdNum, runAttemptNum, sourceHeadShaArg);
+  const testOk = testEval.ok === true;
 
   let logBytes = Buffer.alloc(0);
   if (fs.existsSync(testLogFile)) {
@@ -535,6 +542,8 @@ async function handlePublish(args) {
   };
 
   if (!testOk) {
+    resultObj.rejection_reason = testEval.reason || 'unknown';
+    process.stderr.write(`publish_rejected: ${resultObj.rejection_reason}\n`);
     fs.writeFileSync(path.join(outDir, 'result.json'), `${JSON.stringify(resultObj, null, 2)}\n`, 'utf8');
     fs.writeFileSync(path.join(outDir, 'published.txt'), 'no\n', 'utf8');
     process.exit(0);
