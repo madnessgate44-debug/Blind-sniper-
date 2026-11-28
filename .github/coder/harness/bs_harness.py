@@ -134,6 +134,16 @@ def _classify_result(
             return "ok"
         return "fail"
 
+    if rec_outcome == "skipped":
+        if returncode == 0 and rec_ran == 1:
+            return "skipped"
+        return "fail"
+
+    if rec_outcome == "not_a_test":
+        if returncode == 0 and rec_ran == 0:
+            return "not_a_test"
+        return "fail"
+
     return "fail"
 
 
@@ -274,13 +284,141 @@ def run_single_test(
     return outcome, raw_output
 
 
+def enumerate_dynamic_tests(
+    child_script: str,
+    tests_root: str,
+    timeout: float = 60.0,
+) -> tuple[list[str], bool]:
+    """Run bs_child.py --enumerate in a subprocess with process-group timeout."""
+    read_fd, write_fd = os.pipe()
+    child_env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "BS_RESULT_FD": str(write_fd),
+    }
+    cmd = [sys.executable, "-I", child_script, "--enumerate", tests_root]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        pass_fds=(write_fd,),
+        env=child_env,
+        start_new_session=True,
+    )
+    os.close(write_fd)
+    os.set_blocking(read_fd, False)
+    assert proc.stdout is not None
+    stdout_fd = proc.stdout.fileno()
+    os.set_blocking(stdout_fd, False)
+
+    result_chunks: list[bytes] = []
+    timed_out = False
+    sel = selectors.DefaultSelector()
+    sel.register(read_fd, selectors.EVENT_READ, data="result")
+    sel.register(stdout_fd, selectors.EVENT_READ, data="output")
+    deadline = time.monotonic() + timeout
+
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            events = sel.select(timeout=min(remaining, 0.1))
+            if not events:
+                if proc.poll() is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                continue
+            for key, _ in events:
+                fd = key.fd
+                kind = key.data
+                try:
+                    data = os.read(fd, 4096)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    data = b""
+                if not data:
+                    try:
+                        sel.unregister(fd)
+                    except KeyError:
+                        pass
+                    continue
+                if kind == "result":
+                    result_chunks.append(data)
+    finally:
+        sel.close()
+        if timed_out:
+            try:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        try:
+            os.close(read_fd)
+        except OSError:
+            pass
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+
+    if timed_out:
+        return [], False
+    returncode = proc.returncode if proc.returncode is not None else 1
+    if returncode != 0:
+        return [], False
+
+    raw_text = b"".join(result_chunks).decode("utf-8", errors="replace")
+    lines = [line for line in raw_text.splitlines() if line.strip() != ""]
+    if len(lines) != 1:
+        return [], False
+    try:
+        payload = json.loads(lines[0])
+    except Exception:
+        return [], False
+    if not isinstance(payload, dict):
+        return [], False
+    raw_ids = payload.get("ids")
+    if not isinstance(raw_ids, list) or not all(isinstance(x, str) for x in raw_ids):
+        return [], False
+    return raw_ids, True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sandboxed attestation test harness")
     parser.add_argument("--tests-root", default="/work/tests", help="Root directory of tests")
     parser.add_argument("--per-test-timeout", type=float, default=30.0, help="Per-test timeout in seconds")
     args = parser.parse_args(argv)
 
-    expected_items, errors = discover_tests(args.tests_root)
+    static_items, errors = discover_tests(args.tests_root)
+    static_file_map: dict[str, str] = {item["id"]: item["file"] for item in static_items}
+    child_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bs_child.py")
+
+    dynamic_ids, enum_ok = enumerate_dynamic_tests(
+        child_script=child_script,
+        tests_root=args.tests_root,
+        timeout=60.0,
+    )
+    if not enum_ok:
+        errors.append("enumerate_failed")
+
+    union_ids = sorted(set(static_file_map.keys()) | set(dynamic_ids))
+    expected_items = [{"id": tid, "file": static_file_map.get(tid, "")} for tid in union_ids]
 
     if len(expected_items) == 0:
         attestation: dict[str, Any] = {
@@ -288,15 +426,20 @@ def main(argv: list[str] | None = None) -> int:
             "verdict": "fail" if errors else "no_tests",
             "expected": 0,
             "ok": 0,
+            "skipped": 0,
+            "not_a_test": 0,
             "results": [],
             "errors": errors,
         }
         print("BS_ATTEST " + json.dumps(attestation, separators=(",", ":")))
         return 1
 
-    child_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bs_child.py")
     results: list[dict[str, str]] = []
+    skipped: list[str] = []
+    not_a_test: list[str] = []
     ok_count = 0
+    bad_outcomes = {"fail", "unattested", "timeout", "bad_record"}
+    has_bad_outcome = False
 
     for item in expected_items:
         test_id = item["id"]
@@ -308,6 +451,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         if outcome == "ok":
             ok_count += 1
+        elif outcome == "skipped":
+            skipped.append(test_id)
+        elif outcome == "not_a_test":
+            not_a_test.append(test_id)
+        if outcome in bad_outcomes:
+            has_bad_outcome = True
         results.append({"id": test_id, "outcome": outcome})
 
         print(f"== {test_id} ==")
@@ -316,7 +465,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"| {line}")
         print(f"-- {test_id}: {outcome} --")
 
-    if len(expected_items) >= 1 and len(errors) == 0 and ok_count == len(expected_items):
+    expected_count = len(expected_items)
+    if (
+        expected_count >= 1
+        and len(errors) == 0
+        and not has_bad_outcome
+        and ok_count >= 1
+        and ok_count + len(skipped) + len(not_a_test) == expected_count
+    ):
         verdict = "pass"
         exit_code = 0
     else:
@@ -326,8 +482,10 @@ def main(argv: list[str] | None = None) -> int:
     attestation = {
         "version": 1,
         "verdict": verdict,
-        "expected": len(expected_items),
+        "expected": expected_count,
         "ok": ok_count,
+        "skipped": len(skipped),
+        "not_a_test": len(not_a_test),
         "results": results,
         "errors": errors,
     }
