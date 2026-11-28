@@ -1,0 +1,216 @@
+name: Blind Sniper Coder Flow Proof
+
+on:
+  pull_request:
+    paths:
+      - '.github/coder/**'
+      - '.github/workflows/blind-sniper-coder-flow-proof.yml'
+
+permissions: {}
+
+env:
+  TASK_ID: flowproof-${{ github.run_id }}
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      edits_sha256: ${{ steps.fx.outputs.edits_sha256 }}
+      patch_sha256: ${{ steps.prep.outputs.patch_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - id: fx
+        name: Create deterministic edits fixture
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const edits = [
+            {
+              path: 'docs/coder-flow-proof.md',
+              oldText: '',
+              newText: 'Deterministic orchestration proof fixture. Not model-authored.\n'
+            }
+          ];
+          fs.writeFileSync('edits.json', JSON.stringify(edits));
+          const canonical = JSON.stringify(
+            edits.map((e) => ({ path: e.path, oldText: e.oldText, newText: e.newText }))
+          );
+          const hex = crypto.createHash('sha256').update(canonical).digest('hex');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `edits_sha256=${hex}\n`);
+          EOF
+
+      - id: prep
+        name: Prepare patch
+        env:
+          EDITS_SHA256: ${{ steps.fx.outputs.edits_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node .github/coder/coder_ci.mjs prepare \
+            --repo . \
+            --edits edits.json \
+            --edits-sha256 "$EDITS_SHA256" \
+            --task-id "$TASK_ID" \
+            --base-sha "${{ github.sha }}" \
+            --out out
+          PATCH_SHA=$(tr -d '[:space:]' < out/patch_sha256.txt)
+          echo "patch_sha256=$PATCH_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload patch artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: patch
+          path: |
+            out/diff.patch
+            out/patch_sha256.txt
+
+      - name: Upload edits artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: edits
+          path: edits.json
+
+  test:
+    name: test
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download patch artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: patch
+          path: out
+
+      - name: Build sandbox image
+        run: |
+          set -euo pipefail
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+
+      - name: Run untrusted tests in sandbox
+        env:
+          PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          node .github/coder/coder_ci.mjs test \
+            --repo . \
+            --patch out/diff.patch \
+            --patch-sha256 "$PATCH_SHA256" \
+            --backend docker \
+            --image "$SANDBOX_IMAGE" \
+            --out out
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-log
+          path: out/test.log
+          if-no-files-found: ignore
+
+  publish:
+    name: publish
+    needs: [prepare, test]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download edits artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits
+
+      - name: Download test log
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: test-log
+          path: out
+
+      - name: Publish to a local bare repository
+        env:
+          EDITS_SHA256: ${{ needs.prepare.outputs.edits_sha256 }}
+          PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
+          BASE_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          touch out/test.log
+          git init --bare "$RUNNER_TEMP/origin.git"
+          if git remote get-url origin >/dev/null 2>&1; then
+            git remote set-url origin "$RUNNER_TEMP/origin.git"
+          else
+            git remote add origin "$RUNNER_TEMP/origin.git"
+          fi
+          gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '[.jobs[] | select(.name=="test")][0] // {}' > out/test_job.json
+          node .github/coder/coder_ci.mjs publish \
+            --repo . \
+            --edits edits.json \
+            --edits-sha256 "$EDITS_SHA256" \
+            --patch-sha256 "$PATCH_SHA256" \
+            --base-sha "$BASE_SHA" \
+            --task-id "$TASK_ID" \
+            --run-id "$RUN_ID" \
+            --run-attempt "$RUN_ATTEMPT" \
+            --test-job-json out/test_job.json \
+            --test-log out/test.log \
+            --out out
+
+      - name: Verify published result
+        run: |
+          set -euo pipefail
+          if [ "$(tr -d '[:space:]' < out/published.txt)" != "yes" ]; then
+            echo "Published flag is not 'yes'" >&2
+            exit 1
+          fi
+          if ! jq -e '.tests_exit_code == 0' out/result.json >/dev/null; then
+            echo "tests_exit_code is not 0" >&2
+            exit 1
+          fi
+          BR=$(jq -r .branch out/result.json)
+          if [ -z "$BR" ] || [ "$BR" = "null" ]; then
+            echo "Missing branch in out/result.json" >&2
+            exit 1
+          fi
+          git --git-dir="$RUNNER_TEMP/origin.git" rev-parse --verify "refs/heads/$BR" >/dev/null
+          STAT_OUT=$(git --git-dir="$RUNNER_TEMP/origin.git" show --stat --format=%H "refs/heads/$BR")
+          if ! printf '%s\n' "$STAT_OUT" | grep -q 'docs/coder-flow-proof\.md'; then
+            echo "Expected docs/coder-flow-proof.md in commit stat" >&2
+            exit 1
+          fi
+          printf '%s\n' "$STAT_OUT"
+          DIFF_STAT_ONE_LINE=$(jq -r .diff_stat out/result.json | tr '\n' '|')
+          echo "::notice title=FLOWPROOF::branch=$BR published=yes tests_exit_code=0 diff_stat=$DIFF_STAT_ONE_LINE"
+
+      - name: Upload flow result artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flow-result
+          path: out/result.json
+
