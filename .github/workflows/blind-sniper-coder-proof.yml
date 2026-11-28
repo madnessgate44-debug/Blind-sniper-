@@ -50,3 +50,27 @@ jobs:
       - name: Run baseline proof
         run: node .github/coder/baseline_proof.mjs
 
+  plain_unittest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Pull sandbox image
+        run: docker pull "$SANDBOX_IMAGE"
+
+      - name: Plain unittest discover with same container flags
+        run: |
+          set -uo pipefail
+          docker run --rm --network none --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 512m --tmpfs /tmp:rw,nosuid,noexec,size=64m --mount type=bind,src="$PWD",dst=/work,readonly --workdir /work --env PYTHONDONTWRITEBYTECODE=1 --env HOME=/tmp "$SANDBOX_IMAGE" python3 -m unittest discover -v -s tests > plain.log 2>&1; echo "PLAIN exit=$?"
+          echo "PLAIN summary:"
+          grep -E '^Ran |^OK|^FAILED' plain.log || true
+          echo "PLAIN problem tests:"
+          grep -E '^(ERROR|FAIL): ' plain.log || true
+          exit 0
+
