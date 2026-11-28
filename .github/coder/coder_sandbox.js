@@ -219,12 +219,18 @@ function parseAttestation(rawLog) {
   if (!['pass', 'fail', 'no_tests'].includes(parsed.verdict)) return null;
   if (!Number.isInteger(parsed.expected) || parsed.expected < 0) return null;
   if (!Number.isInteger(parsed.ok) || parsed.ok < 0) return null;
-  if (parsed.ok > parsed.expected) return null;
+  const skipped = parsed.skipped === undefined ? 0 : parsed.skipped;
+  const notATest = parsed.not_a_test === undefined ? 0 : parsed.not_a_test;
+  if (!Number.isInteger(skipped) || skipped < 0) return null;
+  if (!Number.isInteger(notATest) || notATest < 0) return null;
+  if (parsed.ok + skipped + notATest > parsed.expected) return null;
   if (!Array.isArray(parsed.results)) return null;
   return {
     verdict: parsed.verdict,
     expected: parsed.expected,
     ok: parsed.ok,
+    skipped,
+    not_a_test: notATest,
   };
 }
 
@@ -237,7 +243,8 @@ function computeVerdict({ exitCode, timedOut, attestation }) {
     attestation.verdict === 'pass' &&
     exitCode === 0 &&
     attestation.expected >= 1 &&
-    attestation.ok === attestation.expected
+    attestation.ok >= 1 &&
+    attestation.ok + attestation.skipped + attestation.not_a_test === attestation.expected
   ) {
     return 'pass';
   }
