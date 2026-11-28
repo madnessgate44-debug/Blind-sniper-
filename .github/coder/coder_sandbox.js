@@ -2,10 +2,9 @@
  * Sandboxed test runner for untrusted model-generated code using `docker` or `bwrap`.
  *
  * Security vs. Quality Note:
- * The `tests_ran` guard (parsing `Ran N test(s) in ...` from the sanitized log) is a
- * QUALITY guard intended to catch empty test discovery or early exits before tests run.
- * It is NOT a security boundary: untrusted code executing inside the sandbox can always
- * spoof log lines or manipulate its own test output. The real security boundary is
+ * `tests_ran` is no longer parsed from unittest output; pass requires harness attestation.
+ * Untrusted code can still game functional expectations of its own tests but cannot forge
+ * completion by printing a summary and exiting. The real security boundary is
  * enforced externally by the container/namespace isolation (`--network none`, read-only
  * mounts, unshared namespaces, dropped capabilities, cleared environment, and host-side
  * timeouts/process-group kills) so untrusted code cannot modify trusted host files,
@@ -17,6 +16,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const DOCKER_IMAGE_RE = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
 const SANDBOX_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -78,7 +78,7 @@ export function sanitizeLog(str, maxBytes = 200000) {
 /**
  * Build validated command and argument list for `docker` or `bwrap`.
  */
-export function buildSandboxArgv({ backend, treeDir, image, name, extraEnv } = {}) {
+export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, extraEnv } = {}) {
   void extraEnv; // Explicitly ignored; fixed environment only.
 
   if (backend !== 'docker' && backend !== 'bwrap') {
@@ -89,11 +89,15 @@ export function buildSandboxArgv({ backend, treeDir, image, name, extraEnv } = {
     throw new Error(`Invalid treeDir: ${String(treeDir)}`);
   }
 
+  if (typeof harnessDir !== 'string' || !path.isAbsolute(harnessDir) || /[,=\r\n]/.test(harnessDir)) {
+    throw new Error(`Invalid harnessDir: ${String(harnessDir)}`);
+  }
+
   if (typeof name !== 'string' || !SANDBOX_NAME_RE.test(name)) {
     throw new Error(`Invalid sandbox name: ${String(name)}`);
   }
 
-  const testCmd = ['python3', '-m', 'unittest', 'discover', '-v', '-s', 'tests'];
+  const testCmd = ['python3', '-I', '/harness/bs_harness.py', '--tests-root', '/work/tests', '--per-test-timeout', '30'];
 
   if (backend === 'docker') {
     if (typeof image !== 'string' || !DOCKER_IMAGE_RE.test(image)) {
@@ -128,6 +132,8 @@ export function buildSandboxArgv({ backend, treeDir, image, name, extraEnv } = {
         '/tmp:rw,nosuid,noexec,size=64m',
         '--mount',
         `type=bind,src=${treeDir},dst=/work,readonly`,
+        '--mount',
+        `type=bind,src=${harnessDir},dst=/harness,readonly`,
         '--workdir',
         '/work',
         '--env',
@@ -176,6 +182,9 @@ export function buildSandboxArgv({ backend, treeDir, image, name, extraEnv } = {
     '--ro-bind',
     treeDir,
     '/work',
+    '--ro-bind',
+    harnessDir,
+    '/harness',
     '--proc',
     '/proc',
     '--dev',
@@ -193,22 +202,45 @@ export function buildSandboxArgv({ backend, treeDir, image, name, extraEnv } = {
   };
 }
 
-function parseTestsRan(sanitizedLog) {
-  const lines = sanitizedLog.split('\n');
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const match = /^Ran (\d+) tests? in /.exec(lines[i]);
-    if (match) {
-      return Number.parseInt(match[1], 10);
-    }
+function parseAttestation(rawLog) {
+  if (typeof rawLog !== 'string') return null;
+  const lines = rawLog.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
+  const matches = lines.filter((line) => line.startsWith('BS_ATTEST '));
+  if (matches.length !== 1) return null;
+  const payloadStr = matches[0].slice('BS_ATTEST '.length);
+  let parsed;
+  try {
+    parsed = JSON.parse(payloadStr);
+  } catch {
+    return null;
   }
-  return 0;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  if (parsed.version !== 1) return null;
+  if (!['pass', 'fail', 'no_tests'].includes(parsed.verdict)) return null;
+  if (!Number.isInteger(parsed.expected) || parsed.expected < 0) return null;
+  if (!Number.isInteger(parsed.ok) || parsed.ok < 0) return null;
+  if (parsed.ok > parsed.expected) return null;
+  if (!Array.isArray(parsed.results)) return null;
+  return {
+    verdict: parsed.verdict,
+    expected: parsed.expected,
+    ok: parsed.ok,
+  };
 }
 
-function computeVerdict({ exitCode, timedOut, testsRan }) {
+function computeVerdict({ exitCode, timedOut, attestation }) {
   if (timedOut) return 'timeout';
   if (exitCode === null || exitCode === undefined) return 'infra_error';
-  if (exitCode === 0 && testsRan >= 1) return 'pass';
-  if (exitCode === 0 && testsRan === 0) return 'no_tests';
+  if (attestation === null) return 'fail';
+  if (attestation.verdict === 'no_tests') return 'no_tests';
+  if (
+    attestation.verdict === 'pass' &&
+    exitCode === 0 &&
+    attestation.expected >= 1 &&
+    attestation.ok === attestation.expected
+  ) {
+    return 'pass';
+  }
   return 'fail';
 }
 
@@ -219,6 +251,7 @@ export async function runSandboxed({
   repoDir,
   backend,
   image,
+  harnessDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'harness'),
   timeoutMs = 120000,
   maxLogBytes = 200000,
   spawnImpl = spawn,
@@ -255,6 +288,35 @@ export async function runSandboxed({
 
     realTreeDir = fs.realpathSync(copiedDir);
 
+    let realHarnessDir;
+    try {
+      realHarnessDir = fs.realpathSync(harnessDir);
+      if (
+        !fs.existsSync(path.join(realHarnessDir, 'bs_harness.py')) ||
+        !fs.existsSync(path.join(realHarnessDir, 'bs_child.py'))
+      ) {
+        return {
+          exit_code: null,
+          timed_out: false,
+          log: '',
+          backend: effectiveBackend,
+          tests_ran: 0,
+          verdict: 'infra_error',
+          error: 'harness_missing',
+        };
+      }
+    } catch {
+      return {
+        exit_code: null,
+        timed_out: false,
+        log: '',
+        backend: effectiveBackend,
+        tests_ran: 0,
+        verdict: 'infra_error',
+        error: 'harness_missing',
+      };
+    }
+
     const uniqueName = `bs-${crypto.randomBytes(12).toString('hex')}`;
 
     let argv;
@@ -262,6 +324,7 @@ export async function runSandboxed({
       argv = buildSandboxArgv({
         backend: effectiveBackend,
         treeDir: realTreeDir,
+        harnessDir: realHarnessDir,
         image,
         name: uniqueName,
       });
@@ -313,12 +376,13 @@ export async function runSandboxed({
       } catch (err) {
         const rawLog = Buffer.concat(chunks).toString('utf8');
         const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
+        const attestation = parseAttestation(rawLog);
         resolve({
           exit_code: null,
           timed_out: false,
           log: sanitized,
           backend: effectiveBackend,
-          tests_ran: parseTestsRan(sanitized),
+          tests_ran: attestation ? attestation.ok : 0,
           verdict: 'infra_error',
           error: err instanceof Error ? err.message : String(err),
         });
@@ -381,7 +445,7 @@ export async function runSandboxed({
 
         const rawLog = Buffer.concat(chunks).toString('utf8');
         const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
-        const testsRan = parseTestsRan(sanitized);
+        const attestation = parseAttestation(rawLog);
 
         let exitCode = null;
         if (!timedOut && !spawnFailed && signal === null && typeof code === 'number') {
@@ -395,7 +459,7 @@ export async function runSandboxed({
         const verdict = computeVerdict({
           exitCode,
           timedOut,
-          testsRan,
+          attestation,
         });
 
         resolve({
@@ -403,7 +467,8 @@ export async function runSandboxed({
           timed_out: timedOut,
           log: sanitized,
           backend: effectiveBackend,
-          tests_ran: testsRan,
+          tests_ran: attestation ? attestation.ok : 0,
+          attested: attestation !== null,
           verdict,
         });
       });
