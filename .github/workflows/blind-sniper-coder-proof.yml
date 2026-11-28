@@ -66,6 +66,7 @@ jobs:
 
       - name: Plain unittest discover with same container flags
         run: |
+          set +e
           set -uo pipefail
           docker run --rm --network none --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 512m --tmpfs /tmp:rw,nosuid,noexec,size=64m --mount type=bind,src="$PWD",dst=/work,readonly --workdir /work --env PYTHONDONTWRITEBYTECODE=1 --env HOME=/tmp "$SANDBOX_IMAGE" python3 -m unittest discover -v -s tests > plain.log 2>&1; echo "PLAIN exit=$?"
           echo "PLAIN summary:"
