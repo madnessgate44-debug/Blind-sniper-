@@ -78,7 +78,7 @@ export function sanitizeLog(str, maxBytes = 200000) {
 /**
  * Build validated command and argument list for `docker` or `bwrap`.
  */
-export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, extraEnv } = {}) {
+export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, extraEnv, mode = 'test', manifestDir } = {}) {
   void extraEnv; // Explicitly ignored; fixed environment only.
 
   if (backend !== 'docker' && backend !== 'bwrap') {
@@ -97,7 +97,27 @@ export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, ex
     throw new Error(`Invalid sandbox name: ${String(name)}`);
   }
 
-  const testCmd = ['python3', '-I', '/harness/bs_harness.py', '--tests-root', '/work/tests', '--per-test-timeout', '30'];
+  if (mode !== 'test' && mode !== 'enumerate') {
+    throw new Error(`Invalid mode: ${String(mode)}`);
+  }
+
+  if (manifestDir !== undefined && manifestDir !== null) {
+    if (mode === 'enumerate') {
+      throw new Error('manifestDir is not allowed in enumerate mode');
+    }
+    if (typeof manifestDir !== 'string' || !path.isAbsolute(manifestDir) || /[,=\r\n]/.test(manifestDir)) {
+      throw new Error(`Invalid manifestDir: ${String(manifestDir)}`);
+    }
+  }
+
+  const hasManifest = mode === 'test' && typeof manifestDir === 'string' && manifestDir.length > 0;
+  const baseHarnessArgs = ['python3', '-I', '/harness/bs_harness.py', '--tests-root', '/work/tests', '--per-test-timeout', '30'];
+  const testCmd =
+    mode === 'enumerate'
+      ? [...baseHarnessArgs, '--enumerate-only']
+      : hasManifest
+        ? [...baseHarnessArgs, '--baseline-manifest', '/manifest/manifest.json']
+        : baseHarnessArgs;
 
   if (backend === 'docker') {
     if (typeof image !== 'string' || !DOCKER_IMAGE_RE.test(image)) {
@@ -134,6 +154,7 @@ export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, ex
         `type=bind,src=${treeDir},dst=/work,readonly`,
         '--mount',
         `type=bind,src=${harnessDir},dst=/harness,readonly`,
+        ...(hasManifest ? ['--mount', `type=bind,src=${manifestDir},dst=/manifest,readonly`] : []),
         '--workdir',
         '/work',
         '--env',
@@ -185,6 +206,7 @@ export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, ex
     '--ro-bind',
     harnessDir,
     '/harness',
+    ...(hasManifest ? ['--ro-bind', manifestDir, '/manifest'] : []),
     '--proc',
     '/proc',
     '--dev',
@@ -225,13 +247,70 @@ function parseAttestation(rawLog) {
   if (!Number.isInteger(notATest) || notATest < 0) return null;
   if (parsed.ok + skipped + notATest > parsed.expected) return null;
   if (!Array.isArray(parsed.results)) return null;
+  const manifest = parsed.manifest === undefined ? false : parsed.manifest;
+  const missing = parsed.missing === undefined ? 0 : parsed.missing;
+  const added = parsed.added === undefined ? 0 : parsed.added;
+  if (typeof manifest !== 'boolean') return null;
+  if (!Number.isInteger(missing) || missing < 0) return null;
+  if (!Number.isInteger(added) || added < 0) return null;
   return {
     verdict: parsed.verdict,
     expected: parsed.expected,
     ok: parsed.ok,
     skipped,
     not_a_test: notATest,
+    manifest,
+    missing,
+    added,
   };
+}
+
+function parseManifestOutput(rawLog) {
+  if (typeof rawLog !== 'string') {
+    return { ok: false, ids: [], errors: ['enumerate_failed', 'invalid_log'], parsed: null };
+  }
+  const lines = rawLog.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
+  const matches = lines.filter((line) => line.startsWith('BS_MANIFEST '));
+  if (matches.length !== 1) {
+    return {
+      ok: false,
+      ids: [],
+      errors: ['enumerate_failed', matches.length === 0 ? 'missing_manifest_line' : 'duplicate_manifest_line'],
+      parsed: null,
+    };
+  }
+  const payloadStr = matches[0].slice('BS_MANIFEST '.length);
+  let parsed;
+  try {
+    parsed = JSON.parse(payloadStr);
+  } catch {
+    return { ok: false, ids: [], errors: ['enumerate_failed', 'invalid_json'], parsed: null };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, ids: [], errors: ['enumerate_failed', 'invalid_payload'], parsed: null };
+  }
+  if (parsed.version !== 1) {
+    return { ok: false, ids: [], errors: ['enumerate_failed', 'invalid_version'], parsed };
+  }
+  if (!Array.isArray(parsed.ids) || !parsed.ids.every((id) => typeof id === 'string')) {
+    return { ok: false, ids: [], errors: ['enumerate_failed', 'invalid_ids'], parsed };
+  }
+  const manifestErrors = Array.isArray(parsed.errors) ? parsed.errors : null;
+  if (!manifestErrors) {
+    return { ok: false, ids: parsed.ids, errors: ['enumerate_failed', 'invalid_errors'], parsed };
+  }
+  if (manifestErrors.length > 0) {
+    return {
+      ok: false,
+      ids: parsed.ids,
+      errors: ['enumerate_failed', ...manifestErrors.map((e) => String(e))],
+      parsed,
+    };
+  }
+  if (parsed.ids.length < 1) {
+    return { ok: false, ids: [], errors: ['enumerate_failed', 'empty_ids'], parsed };
+  }
+  return { ok: true, ids: parsed.ids, errors: [], parsed };
 }
 
 function computeVerdict({ exitCode, timedOut, attestation }) {
@@ -262,6 +341,8 @@ export async function runSandboxed({
   timeoutMs = 120000,
   maxLogBytes = 200000,
   spawnImpl = spawn,
+  mode = 'test',
+  manifestIds,
 } = {}) {
   const effectiveBackend = backend ?? 'bwrap';
   const effectiveMaxLogBytes =
@@ -270,6 +351,7 @@ export async function runSandboxed({
 
   let tempParent = null;
   let realTreeDir = null;
+  let manifestTempDir = null;
 
   try {
     if (typeof repoDir !== 'string' || repoDir.length === 0) {
@@ -324,6 +406,47 @@ export async function runSandboxed({
       };
     }
 
+    if (mode !== 'test' && mode !== 'enumerate') {
+      return {
+        exit_code: null,
+        timed_out: false,
+        log: '',
+        backend: effectiveBackend,
+        tests_ran: 0,
+        verdict: 'infra_error',
+        error: `Invalid mode: ${String(mode)}`,
+      };
+    }
+
+    let realManifestDir;
+    if (manifestIds !== undefined && manifestIds !== null) {
+      if (mode !== 'test') {
+        return {
+          exit_code: null,
+          timed_out: false,
+          log: '',
+          backend: effectiveBackend,
+          tests_ran: 0,
+          verdict: 'infra_error',
+          error: 'manifestIds is only supported in test mode',
+        };
+      }
+      if (!Array.isArray(manifestIds) || !manifestIds.every((id) => typeof id === 'string')) {
+        return {
+          exit_code: null,
+          timed_out: false,
+          log: '',
+          backend: effectiveBackend,
+          tests_ran: 0,
+          verdict: 'infra_error',
+          error: 'manifestIds must be an array of strings',
+        };
+      }
+      manifestTempDir = fs.mkdtempSync(path.join(tmpBase, 'bs-manifest-'));
+      fs.writeFileSync(path.join(manifestTempDir, 'manifest.json'), JSON.stringify({ ids: manifestIds }), 'utf8');
+      realManifestDir = fs.realpathSync(manifestTempDir);
+    }
+
     const uniqueName = `bs-${crypto.randomBytes(12).toString('hex')}`;
 
     let argv;
@@ -334,6 +457,8 @@ export async function runSandboxed({
         harnessDir: realHarnessDir,
         image,
         name: uniqueName,
+        mode,
+        manifestDir: realManifestDir,
       });
     } catch (err) {
       return {
@@ -463,11 +588,30 @@ export async function runSandboxed({
           }
         }
 
-        const verdict = computeVerdict({
+        if (mode === 'enumerate') {
+          const parsedManifest = parseManifestOutput(rawLog);
+          const enumOk = !timedOut && exitCode === 0 && parsedManifest.ok;
+          resolve({
+            exit_code: exitCode,
+            timed_out: timedOut,
+            log: sanitized,
+            backend: effectiveBackend,
+            verdict: enumOk ? 'enumerated' : 'infra_error',
+            manifest: parsedManifest.parsed,
+          });
+          return;
+        }
+
+        let verdict = computeVerdict({
           exitCode,
           timedOut,
           attestation,
         });
+        if (verdict === 'pass' && realManifestDir !== undefined) {
+          if (!attestation || attestation.manifest !== true || attestation.missing !== 0) {
+            verdict = 'fail';
+          }
+        }
 
         resolve({
           exit_code: exitCode,
@@ -494,6 +638,13 @@ export async function runSandboxed({
     };
   } finally {
     void realTreeDir;
+    if (manifestTempDir) {
+      try {
+        fs.rmSync(manifestTempDir, { recursive: true, force: true });
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
     if (tempParent) {
       try {
         fs.rmSync(tempParent, { recursive: true, force: true });
@@ -502,5 +653,42 @@ export async function runSandboxed({
       }
     }
   }
+}
+
+/**
+ * Enumerate baseline test IDs inside an isolated sandbox.
+ */
+export async function enumerateBaseline({ repoDir, backend, image, timeoutMs = 120000, spawnImpl } = {}) {
+  const res = await runSandboxed({
+    repoDir,
+    backend,
+    image,
+    timeoutMs,
+    spawnImpl,
+    mode: 'enumerate',
+  });
+  const log = res && typeof res.log === 'string' ? res.log : '';
+  const parsed = parseManifestOutput(log);
+  const ok =
+    Boolean(res) &&
+    !res.timed_out &&
+    res.exit_code === 0 &&
+    parsed.ok;
+  if (ok) {
+    return {
+      ok: true,
+      ids: parsed.ids,
+      errors: [],
+      log,
+    };
+  }
+  const detailErrors = parsed.errors && parsed.errors.length > 0 ? parsed.errors : ['enumerate_failed'];
+  const errors = detailErrors[0] === 'enumerate_failed' ? detailErrors : ['enumerate_failed', ...detailErrors];
+  return {
+    ok: false,
+    ids: parsed.ids || [],
+    errors,
+    log,
+  };
 }
 
