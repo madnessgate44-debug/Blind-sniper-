@@ -444,6 +444,8 @@ export async function runSandboxed({
       }
       manifestTempDir = fs.mkdtempSync(path.join(tmpBase, 'bs-manifest-'));
       fs.writeFileSync(path.join(manifestTempDir, 'manifest.json'), JSON.stringify({ ids: manifestIds }), 'utf8');
+      fs.chmodSync(path.join(manifestTempDir, 'manifest.json'), 0o644);
+      fs.chmodSync(manifestTempDir, 0o755);
       realManifestDir = fs.realpathSync(manifestTempDir);
     }
 
