@@ -180,6 +180,10 @@ def run_single_test(
         "BS_RESULT_FD": str(write_fd),
     }
 
+    # pass through only the exact git safe.directory trio set by the sandbox
+    for _k, _v in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "safe.directory"), ("GIT_CONFIG_VALUE_0", "/work")):
+        if os.environ.get(_k) == _v:
+            child_env[_k] = _v
     cmd = [sys.executable, "-I", child_script, tests_root, test_id]
     proc = subprocess.Popen(
         cmd,
@@ -312,6 +316,10 @@ def enumerate_dynamic_tests(
         "PYTHONDONTWRITEBYTECODE": "1",
         "BS_RESULT_FD": str(write_fd),
     }
+    # pass through only the exact git safe.directory trio set by the sandbox
+    for _k, _v in (("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "safe.directory"), ("GIT_CONFIG_VALUE_0", "/work")):
+        if os.environ.get(_k) == _v:
+            child_env[_k] = _v
     cmd = [sys.executable, "-I", child_script, "--enumerate", tests_root]
     proc = subprocess.Popen(
         cmd,
