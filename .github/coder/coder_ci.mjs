@@ -14,6 +14,7 @@ const ALLOWED_PREFIXES = ['tests/', 'scripts/', 'docs/'];
 const BOT_NAME = 'github-actions[bot]';
 const BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
 const SANDBOX_STEP_NAME = 'Run untrusted tests in sandbox';
+const SANDBOX_TIMEOUT_MS = 900000;
 
 function sha256Hex(bufOrStr) {
   return crypto.createHash('sha256').update(bufOrStr).digest('hex');
@@ -344,6 +345,7 @@ async function handleTest(args) {
     repoDir,
     backend,
     image,
+    timeoutMs: SANDBOX_TIMEOUT_MS,
   });
   if (!baseline || !baseline.ok) {
     fs.mkdirSync(outDir, { recursive: true });
@@ -367,6 +369,7 @@ async function handleTest(args) {
     backend,
     image,
     manifestIds: baseline.ids,
+    timeoutMs: SANDBOX_TIMEOUT_MS,
   });
 
   const sanitizedLog = sandboxRes && typeof sandboxRes.log === 'string' ? sandboxRes.log : '';
