@@ -15,10 +15,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const DOCKER_IMAGE_RE = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
+const DOCKER_IMAGE_RE = /^(?:[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@)?sha256:[0-9a-f]{64}$/;
 const SANDBOX_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /**
@@ -150,17 +150,25 @@ export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, ex
         '1',
         '--tmpfs',
         '/tmp:rw,nosuid,noexec,size=64m',
+        '--tmpfs',
+        '/scratch:rw,nosuid,noexec,size=32m',
         '--mount',
         `type=bind,src=${treeDir},dst=/work,readonly`,
         '--mount',
         `type=bind,src=${harnessDir},dst=/harness,readonly`,
         ...(hasManifest ? ['--mount', `type=bind,src=${manifestDir},dst=/manifest,readonly`] : []),
         '--workdir',
-        '/work',
+        '/scratch',
         '--env',
         'PYTHONDONTWRITEBYTECODE=1',
         '--env',
         'HOME=/tmp',
+        '--env',
+        'GIT_CONFIG_COUNT=1',
+        '--env',
+        'GIT_CONFIG_KEY_0=safe.directory',
+        '--env',
+        'GIT_CONFIG_VALUE_0=/work',
         image,
         ...testCmd,
       ],
@@ -371,6 +379,45 @@ export async function runSandboxed({
       recursive: true,
       filter: (src) => path.basename(src) !== '.git',
     });
+
+    if (mode === 'test' || mode === 'enumerate') {
+      try {
+        const gitEnv = {
+          PATH: process.env.PATH,
+          HOME: tempParent,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+        };
+        execFileSync('git', ['init', '-q', '--template=', '-b', 'main'], {
+          cwd: copiedDir,
+          env: gitEnv,
+          shell: false,
+          stdio: 'ignore',
+        });
+        execFileSync(
+          'git',
+          ['-c', 'user.name=bs-sandbox', '-c', 'user.email=bs-sandbox@invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'add', '-A'],
+          {
+            cwd: copiedDir,
+            env: gitEnv,
+            shell: false,
+            stdio: 'ignore',
+          },
+        );
+        execFileSync(
+          'git',
+          ['-c', 'user.name=bs-sandbox', '-c', 'user.email=bs-sandbox@invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '-m', 'sandbox fixture', '--no-verify'],
+          {
+            cwd: copiedDir,
+            env: gitEnv,
+            shell: false,
+            stdio: 'ignore',
+          },
+        );
+      } catch {
+        // Best-effort minimal git fixture; ignore errors.
+      }
+    }
 
     realTreeDir = fs.realpathSync(copiedDir);
 
