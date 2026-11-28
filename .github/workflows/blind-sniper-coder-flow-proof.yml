@@ -157,6 +157,21 @@ jobs:
           name: test-log
           path: ${{ runner.temp }}/flow/out
 
+      - name: Diagnose test job record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          FLOWDIR: ${{ runner.temp }}/flow
+        run: |
+          set -euo pipefail
+          mkdir -p "$FLOWDIR/diag"
+          gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" --jq '[.jobs[] | select(.name=="test")][0] // {}' > "$FLOWDIR/diag/job.json"
+          echo "::notice title=DIAG_JOB::$(jq -c '{name,status,conclusion,run_id,run_attempt,head_sha,steps:[.steps[]?|{name,conclusion}]}' "$FLOWDIR/diag/job.json" | tr -d '\r')" || true
+          echo "::notice title=DIAG_SHAS::merge_sha=$MERGE_SHA pr_head=$PR_HEAD run_id=$RUN_ID attempt=$RUN_ATTEMPT" || true
       - name: Publish to a local bare repository
         env:
           FLOWDIR: ${{ runner.temp }}/flow
