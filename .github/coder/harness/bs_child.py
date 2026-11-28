@@ -19,15 +19,29 @@ def _write_all(fd: int, payload: bytes) -> None:
         total += written
 
 
-def _emit_record(result_fd: int | None, nonce: str, test_id: str, outcome: str, ran: int) -> None:
+def _sanitize_reason(reason: str, max_len: int = 200) -> str:
+    cleaned = "".join(ch for ch in reason if ord(ch) >= 32 and ord(ch) != 127)
+    return cleaned[:max_len]
+
+
+def _emit_record(
+    result_fd: int | None,
+    nonce: str,
+    test_id: str,
+    outcome: str,
+    ran: int,
+    reason: str | None = None,
+) -> None:
     if result_fd is None:
         return
-    record = {
+    record: dict[str, object] = {
         "nonce": nonce,
         "id": test_id,
         "outcome": outcome,
         "ran": ran,
     }
+    if reason is not None:
+        record["reason"] = _sanitize_reason(reason)
     line = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
     _write_all(result_fd, line)
 
@@ -130,7 +144,11 @@ def main() -> int:
         )
 
         if is_skipped:
-            _emit_record(result_fd, nonce, test_id, "skipped", 1)
+            raw_reason = ""
+            skipped_list = getattr(run_res, "skipped", [])
+            if skipped_list and len(skipped_list[0]) >= 2:
+                raw_reason = str(skipped_list[0][1])
+            _emit_record(result_fd, nonce, test_id, "skipped", 1, reason=_sanitize_reason(raw_reason))
             return 0
 
         _emit_record(result_fd, nonce, test_id, "fail", run_res.testsRun)
