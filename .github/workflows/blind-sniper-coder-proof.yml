@@ -83,4 +83,20 @@ jobs:
           docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m "$SANDBOX_IMAGE" sh -c 'command -v git || echo no-git; command -v node || echo no-node; python3 -V' || true
           echo "::notice title=tools::$(docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m "$SANDBOX_IMAGE" sh -c 'command -v git; command -v node; python3 -V' 2>&1 | tr '\n' ' ')"
           exit 0
+      - name: Diagnose cwd and git inside sandbox flags
+        run: |
+          set +e
+          DIAG1=$(docker run --rm --network none --user 65534:65534 --read-only --tmpfs /scratch:rw,nosuid,noexec,size=32m --workdir /scratch "$SANDBOX_IMAGE" sh -c 'id; pwd; ls -ld /scratch; touch url && echo TOUCH_OK || echo TOUCH_FAIL' 2>&1)
+          DIAG2=$(docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m --mount type=bind,src="$PWD",dst=/work,readonly --env HOME=/tmp --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/work "$SANDBOX_IMAGE" sh -c 'git -C /work status --short --branch | head -3; echo status_rc=$?; git -C /work log -1 --oneline; echo log_rc=$?' 2>&1)
+          DIAG3=$(docker run --rm --network none --user 65534:65534 --read-only --tmpfs /tmp:rw,nosuid,noexec,size=64m --mount type=bind,src="$PWD",dst=/work,readonly --env HOME=/tmp "$SANDBOX_IMAGE" sh -c 'git -C /work status --short --branch | head -3; echo status_rc=$?; git -C /work log -1 --oneline; echo log_rc=$?' 2>&1)
+          echo "=== DIAG1 ==="
+          printf '%s\n' "$DIAG1"
+          echo "=== DIAG2 ==="
+          printf '%s\n' "$DIAG2"
+          echo "=== DIAG3 ==="
+          printf '%s\n' "$DIAG3"
+          echo "::notice title=DIAG1::$(printf '%s' "$DIAG1" | tr '\n' '|' | cut -c1-900)"
+          echo "::notice title=DIAG2::$(printf '%s' "$DIAG2" | tr '\n' '|' | cut -c1-900)"
+          echo "::notice title=DIAG3::$(printf '%s' "$DIAG3" | tr '\n' '|' | cut -c1-900)"
+          exit 0
 
