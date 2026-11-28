@@ -17,13 +17,18 @@ import time
 from typing import Any
 
 
-def _is_testcase_base(node: ast.expr) -> bool:
-    """Return True if an AST base class expression refers to TestCase."""
+def _is_direct_testcase_base(node: ast.expr) -> bool:
+    """Return True if an AST base class expression is directly TestCase."""
     if isinstance(node, ast.Name):
-        return node.id == "TestCase" or node.id.endswith("TestCase")
+        return node.id == "TestCase"
     if isinstance(node, ast.Attribute):
-        return node.attr == "TestCase" or node.attr.endswith("TestCase")
+        return node.attr == "TestCase"
     return False
+
+
+def _sanitize_reason(reason: str, max_len: int = 200) -> str:
+    cleaned = "".join(ch for ch in reason if ord(ch) >= 32 and ord(ch) != 127)
+    return cleaned[:max_len]
 
 
 def _module_name_from_relpath(rel_path: str) -> str:
@@ -33,10 +38,11 @@ def _module_name_from_relpath(rel_path: str) -> str:
     return ".".join(parts)
 
 
-def discover_tests(tests_root: str) -> tuple[list[dict[str, str]], list[str]]:
+def discover_tests(tests_root: str) -> tuple[list[dict[str, str]], list[str], set[str]]:
     """Staticaly discover expected unittest cases under tests_root using ast.parse only."""
     expected: list[dict[str, str]] = []
     errors: list[str] = []
+    concrete_ids: set[str] = set()
 
     if not os.path.isdir(tests_root):
         errors.append(f"tests_root is not a directory: {tests_root}")
@@ -71,8 +77,7 @@ def discover_tests(tests_root: str) -> tuple[list[dict[str, str]], list[str]]:
         for node in tree.body:
             if not isinstance(node, ast.ClassDef):
                 continue
-            if not any(_is_testcase_base(base) for base in node.bases):
-                continue
+            is_concrete = any(_is_direct_testcase_base(base) for base in node.bases)
             methods: list[str] = []
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -81,13 +86,20 @@ def discover_tests(tests_root: str) -> tuple[list[dict[str, str]], list[str]]:
             methods.sort()
             for method_name in methods:
                 test_id = f"{mod_name}.{node.name}.{method_name}" if mod_name else f"{node.name}.{method_name}"
-                expected.append({
-                    "id": test_id,
-                    "file": rel_path,
-                })
+                if is_concrete:
+                    concrete_ids.add(test_id)
+                if is_concrete or any(
+                    isinstance(base, (ast.Name, ast.Attribute))
+                    and ((isinstance(base, ast.Name) and base.id.endswith("TestCase")) or (isinstance(base, ast.Attribute) and base.attr.endswith("TestCase")))
+                    for base in node.bases
+                ):
+                    expected.append({
+                        "id": test_id,
+                        "file": rel_path,
+                    })
 
     expected.sort(key=lambda item: item["id"])
-    return expected, errors
+    return expected, errors, concrete_ids
 
 
 def _classify_result(
@@ -96,26 +108,26 @@ def _classify_result(
     expected_id: str,
     returncode: int,
     timed_out: bool,
-) -> str:
+) -> tuple[str, str | None]:
     """Classify test outcome according to attestation rules."""
     if timed_out:
-        return "timeout"
+        return "timeout", None
 
     text = raw_result.decode("utf-8", errors="replace")
     lines = [line for line in text.splitlines() if line.strip() != ""]
     if not lines:
-        return "unattested"
+        return "unattested", None
 
     if len(lines) != 1:
-        return "bad_record"
+        return "bad_record", None
 
     try:
         record = json.loads(lines[0])
     except Exception:
-        return "bad_record"
+        return "bad_record", None
 
     if not isinstance(record, dict):
-        return "bad_record"
+        return "bad_record", None
 
     rec_nonce = record.get("nonce")
     rec_id = record.get("id")
@@ -123,28 +135,31 @@ def _classify_result(
     rec_ran = record.get("ran")
 
     if not isinstance(rec_nonce, str) or not isinstance(rec_id, str) or not isinstance(rec_outcome, str):
-        return "bad_record"
+        return "bad_record", None
     if type(rec_ran) is not int:
-        return "bad_record"
+        return "bad_record", None
     if rec_nonce != expected_nonce or rec_id != expected_id:
-        return "bad_record"
+        return "bad_record", None
+
+    raw_reason = record.get("reason")
+    reason_str = _sanitize_reason(raw_reason) if isinstance(raw_reason, str) else ""
 
     if rec_outcome == "ok":
         if returncode == 0 and rec_ran == 1:
-            return "ok"
-        return "fail"
+            return "ok", None
+        return "fail", None
 
     if rec_outcome == "skipped":
         if returncode == 0 and rec_ran == 1:
-            return "skipped"
-        return "fail"
+            return "skipped", reason_str
+        return "fail", None
 
     if rec_outcome == "not_a_test":
         if returncode == 0 and rec_ran == 0:
-            return "not_a_test"
-        return "fail"
+            return "not_a_test", None
+        return "fail", None
 
-    return "fail"
+    return "fail", None
 
 
 def run_single_test(
@@ -153,7 +168,7 @@ def run_single_test(
     test_id: str,
     timeout: float,
     max_output_bytes: int = 100000,
-) -> tuple[str, bytes]:
+) -> tuple[str, bytes, str | None]:
     """Spawn bs_child.py for a single test_id and collect result pipe + merged output."""
     nonce = secrets.token_hex(16)
     read_fd, write_fd = os.pipe()
@@ -274,14 +289,14 @@ def run_single_test(
     raw_output = b"".join(output_chunks)
     returncode = proc.returncode if proc.returncode is not None else 1
 
-    outcome = _classify_result(
+    outcome, reason = _classify_result(
         raw_result=raw_result,
         expected_nonce=nonce,
         expected_id=test_id,
         returncode=returncode,
         timed_out=timed_out,
     )
-    return outcome, raw_output
+    return outcome, raw_output, reason
 
 
 def enumerate_dynamic_tests(
@@ -403,9 +418,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sandboxed attestation test harness")
     parser.add_argument("--tests-root", default="/work/tests", help="Root directory of tests")
     parser.add_argument("--per-test-timeout", type=float, default=30.0, help="Per-test timeout in seconds")
+    parser.add_argument("--baseline-manifest", default=None, help="Path to baseline manifest JSON")
+    parser.add_argument("--enumerate-only", action="store_true", help="Print BS_MANIFEST and exit")
     args = parser.parse_args(argv)
 
-    static_items, errors = discover_tests(args.tests_root)
+    static_items, errors, concrete_ids = discover_tests(args.tests_root)
     static_file_map: dict[str, str] = {item["id"]: item["file"] for item in static_items}
     child_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bs_child.py")
 
@@ -416,8 +433,48 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not enum_ok:
         errors.append("enumerate_failed")
+    else:
+        dyn_set = set(dynamic_ids)
+        if any(cid not in dyn_set for cid in concrete_ids):
+            errors.append("static_concrete_not_in_dynamic")
 
     union_ids = sorted(set(static_file_map.keys()) | set(dynamic_ids))
+    union_set = set(union_ids)
+
+    manifest_enabled = args.baseline_manifest is not None
+    manifest_readable = False
+    manifest_ids: set[str] = set()
+    missing_ids: list[str] = []
+    missing_count = 0
+    added_count = 0
+
+    if manifest_enabled:
+        try:
+            with open(args.baseline_manifest, "r", encoding="utf-8") as mf:
+                mdata = json.load(mf)
+            if not isinstance(mdata, dict) or not isinstance(mdata.get("ids"), list) or not all(isinstance(x, str) for x in mdata["ids"]):
+                errors.append("manifest_unreadable")
+            else:
+                manifest_readable = True
+                manifest_ids = set(mdata["ids"])
+                missing_all = sorted(manifest_ids - union_set)
+                missing_count = len(missing_all)
+                missing_ids = missing_all[:200]
+                added_count = len(union_set - manifest_ids)
+                if missing_count > 0:
+                    errors.append("manifest_missing")
+        except Exception:
+            errors.append("manifest_unreadable")
+
+    if args.enumerate_only:
+        manifest_out = {
+            "version": 1,
+            "ids": union_ids,
+            "errors": errors,
+        }
+        print("BS_MANIFEST " + json.dumps(manifest_out, separators=(",", ":")))
+        return 0 if len(errors) == 0 else 1
+
     expected_items = [{"id": tid, "file": static_file_map.get(tid, "")} for tid in union_ids]
 
     if len(expected_items) == 0:
@@ -428,6 +485,12 @@ def main(argv: list[str] | None = None) -> int:
             "ok": 0,
             "skipped": 0,
             "not_a_test": 0,
+            "not_a_test_ids": [],
+            "skip_reasons": {},
+            "manifest": manifest_enabled,
+            "missing": missing_count,
+            "added": added_count,
+            "missing_ids": missing_ids,
             "results": [],
             "errors": errors,
         }
@@ -437,27 +500,40 @@ def main(argv: list[str] | None = None) -> int:
     results: list[dict[str, str]] = []
     skipped: list[str] = []
     not_a_test: list[str] = []
+    skip_reasons: dict[str, str] = {}
     ok_count = 0
     bad_outcomes = {"fail", "unattested", "timeout", "bad_record"}
     has_bad_outcome = False
 
     for item in expected_items:
         test_id = item["id"]
-        outcome, raw_output = run_single_test(
+        outcome, raw_output, reason = run_single_test(
             child_script=child_script,
             tests_root=args.tests_root,
             test_id=test_id,
             timeout=args.per_test_timeout,
         )
+        res_entry: dict[str, str] = {"id": test_id, "outcome": outcome}
+        if outcome == "not_a_test" and test_id in concrete_ids:
+            outcome = "unattested"
+            res_entry["outcome"] = "unattested"
+            res_entry["reason"] = "concrete_reclassified"
+        elif outcome == "not_a_test" and manifest_readable and test_id in manifest_ids:
+            outcome = "unattested"
+            res_entry["outcome"] = "unattested"
+            res_entry["reason"] = "manifest_not_a_test"
+
         if outcome == "ok":
             ok_count += 1
         elif outcome == "skipped":
             skipped.append(test_id)
+            if len(skip_reasons) < 500:
+                skip_reasons[test_id] = _sanitize_reason(reason or "")
         elif outcome == "not_a_test":
             not_a_test.append(test_id)
         if outcome in bad_outcomes:
             has_bad_outcome = True
-        results.append({"id": test_id, "outcome": outcome})
+        results.append(res_entry)
 
         print(f"== {test_id} ==")
         output_text = raw_output.decode("utf-8", errors="replace")
@@ -465,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"| {line}")
         print(f"-- {test_id}: {outcome} --")
 
+    not_a_test_ids = sorted(not_a_test)
     expected_count = len(expected_items)
     if (
         expected_count >= 1
@@ -486,6 +563,12 @@ def main(argv: list[str] | None = None) -> int:
         "ok": ok_count,
         "skipped": len(skipped),
         "not_a_test": len(not_a_test),
+        "not_a_test_ids": not_a_test_ids,
+        "skip_reasons": skip_reasons,
+        "manifest": manifest_enabled,
+        "missing": missing_count,
+        "added": added_count,
+        "missing_ids": missing_ids,
         "results": results,
         "errors": errors,
     }
