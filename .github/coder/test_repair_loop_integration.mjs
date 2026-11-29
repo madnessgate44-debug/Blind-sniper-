@@ -136,6 +136,7 @@ function makeHarness(modelScript) {
       spec: 'Fix both lines in docs/a.md',
       paths: ['docs/a.md'],
     }),
+    getClaimSha: async () => '0123456789abcdef0123456789abcdef01234567',
     readRepoFiles: async () => ({ ok: true, files: { 'docs/a.md': BASE } }),
     buildPrompt,
     callModel: async (input) => {
