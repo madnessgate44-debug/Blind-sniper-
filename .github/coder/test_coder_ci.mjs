@@ -541,6 +541,48 @@ describe('coder_ci CLI', () => {
       assert.equal(fs.existsSync('/tmp/sandbox_escape_probe.txt'), false);
     });
 
+    it('redacts credentials from test.log, stdout and summary.json', () => {
+      const edits = [
+        {
+          path: 'tests/test_secret_print.py',
+          oldText: '',
+          newText: 'import unittest\nclass TestSecretPrint(unittest.TestCase):\n    def test_print(self):\n        secret1 = "gh" + "p_" + "B" * 36\n        print(f"Found secret: {secret1}")\n        print("MY_SECRET_KEY=verysecretvalue12345")\n        self.assertTrue(True)\n'
+        }
+      ];
+      const { patchFile, patchSha } = preparePatch(edits, 'redact_log');
+      const outDir = path.join(fx.workRoot, 'test_out_redact_log');
+      const res = runCli([
+        'test',
+        '--repo',
+        fx.cloneDir,
+        '--patch',
+        patchFile,
+        '--patch-sha256',
+        patchSha,
+        '--backend',
+        'bwrap',
+        '--out',
+        outDir,
+      ]);
+      assert.equal(res.status, 0, res.stderr);
+
+      const testLogPath = path.join(outDir, 'test.log');
+      const testLogContent = fs.readFileSync(testLogPath, 'utf8');
+      assert.equal(testLogContent.includes('B'.repeat(36)), false);
+      assert.equal(testLogContent.includes('verysecretvalue12345'), false);
+      assert.equal(testLogContent.includes('[REDACTED]'), true);
+
+      assert.equal(res.stdout.includes('B'.repeat(36)), false);
+      assert.equal(res.stdout.includes('verysecretvalue12345'), false);
+      assert.equal(res.stdout.includes('[REDACTED]'), true);
+
+      const summaryPath = path.join(outDir, 'summary.json');
+      const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+      assert.equal(summary.log_tail.includes('B'.repeat(36)), false);
+      assert.equal(summary.log_tail.includes('verysecretvalue12345'), false);
+      assert.equal(summary.log_tail.includes('[REDACTED]'), true);
+    });
+
     it('adversarial test printing ::error:: and ::set-output:: is framed in stop-commands token', () => {
       const edits = [
         {
@@ -1177,4 +1219,3 @@ describe('coder_ci CLI', () => {
     });
   });
 });
-
