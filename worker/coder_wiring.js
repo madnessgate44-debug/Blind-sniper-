@@ -136,7 +136,7 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     }
   };
 
-  const readRepoFiles = async (paths) => {
+  const readRepoFiles = async (paths, ref) => {
     if (!Array.isArray(paths) || paths.length < 1 || paths.length > MAX_PATHS) {
       return { ok: false, error: 'bad_path' };
     }
@@ -153,7 +153,7 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     const encoder = new TextEncoder();
 
     for (const path of paths) {
-      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=main`;
+      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=${/^[0-9a-f]{40}$/.test(String(ref)) ? ref : 'main'}`;
       try {
         const res = await doFetch(url, {
           headers: {
