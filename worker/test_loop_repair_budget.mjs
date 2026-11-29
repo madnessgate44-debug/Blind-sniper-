@@ -414,7 +414,7 @@ test('repair: out-of-spec edits from loop or single-shot never bind', async () =
   }
 });
 
-test('repair: worst-case fetch budget stays within 50', async () => {
+test('repair: small-case (1 spec path, list plus 3 reads, fallback) fetch count stays within 50', async () => {
   let released = false;
   let bound = false;
   const script = [
