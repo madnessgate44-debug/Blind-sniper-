@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 
 export async function createRootFs(rootPath, opts = {}) {
@@ -12,9 +13,31 @@ export async function createRootFs(rootPath, opts = {}) {
     realRoot = path.resolve(rootPath);
   }
 
+  let rootDev, rootIno;
+  try {
+    const rStat = await fs.lstat(realRoot);
+    rootDev = rStat.dev;
+    rootIno = rStat.ino;
+  } catch {
+    rootDev = null;
+    rootIno = null;
+  }
+
   let reads = 0;
   let lists = 0;
   let refused = 0;
+
+  async function verifyRoot() {
+    if (rootDev === null || rootIno === null) return false;
+    try {
+      const rStat = await fs.lstat(realRoot);
+      if (!rStat.isDirectory()) return false;
+      if (rStat.dev !== rootDev || rStat.ino !== rootIno) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function isUnsafePath(p) {
     if (typeof p !== "string") return true;
@@ -63,6 +86,10 @@ export async function createRootFs(rootPath, opts = {}) {
 
   return {
     async list(dir) {
+      if (!(await verifyRoot())) {
+        refused++;
+        return [];
+      }
       if (isUnsafePath(dir)) {
         refused++;
         return [];
@@ -106,6 +133,10 @@ export async function createRootFs(rootPath, opts = {}) {
     },
 
     async read(filePath) {
+      if (!(await verifyRoot())) {
+        refused++;
+        return null;
+      }
       if (isUnsafePath(filePath)) {
         refused++;
         return null;
@@ -116,6 +147,7 @@ export async function createRootFs(rootPath, opts = {}) {
         refused++;
         return null;
       }
+      let handle = null;
       try {
         const okAncestors = await hasNoSymlinkAncestors(safePath);
         if (!okAncestors) {
@@ -128,10 +160,33 @@ export async function createRootFs(rootPath, opts = {}) {
         if (stat.size > maxFileBytes) {
           return null;
         }
-        const content = await fs.readFile(safePath, "utf8");
-        return content;
+
+        handle = await fs.open(
+          safePath,
+          fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK
+        );
+        const hStat = await handle.stat();
+        if (!hStat.isFile() || hStat.nlink !== 1 || hStat.size > maxFileBytes) {
+          return null;
+        }
+        if (hStat.dev !== stat.dev || hStat.ino !== stat.ino) {
+          return null;
+        }
+
+        const buf = Buffer.alloc(maxFileBytes + 2);
+        const { bytesRead } = await handle.read(buf, 0, maxFileBytes + 2, 0);
+        if (bytesRead > maxFileBytes) {
+          return null;
+        }
+        return buf.toString("utf8", 0, bytesRead);
       } catch {
         return null;
+      } finally {
+        if (handle) {
+          try {
+            await handle.close();
+          } catch {}
+        }
       }
     },
 
