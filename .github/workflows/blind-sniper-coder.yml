@@ -631,6 +631,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
       actions: read
       id-token: write
     steps:
@@ -810,3 +811,17 @@ jobs:
         with:
           name: result
           path: ${{ runner.temp }}/flow/out/result.json
+
+      - name: Open draft pull request
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TASK_ID: ${{ inputs.task_id }}
+          FLOWDIR: ${{ runner.temp }}/flow
+        run: |
+          if [ ! -s "$FLOWDIR/out/pr_body.md" ]; then
+            echo "No pr_body.md, not opening a pull request"
+            exit 0
+          fi
+          gh pr create --draft --base main --head "bs/$TASK_ID" --title "Blind Sniper: $TASK_ID" --body-file "$FLOWDIR/out/pr_body.md"
