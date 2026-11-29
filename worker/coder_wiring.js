@@ -1,6 +1,37 @@
 import { verifyGithubOidc } from './oidc.js';
 import { buildPrompt, callModel } from './coder_model.js';
 import { buildRepoCatalog } from './catalog_step.js';
+import { runToolStep } from './tool_step.js';
+import { createGithubTreeFs } from './repo_tree_fs.js';
+
+const LOOP_POLICY = Object.freeze({
+  maxCalls: 4,
+  maxListCalls: 3,
+  maxReadCalls: 4,
+  maxResultBytes: 6000,
+  maxTotalBytes: 20000,
+  maxPathLength: 200,
+  maxTurns: 4,
+  perCallTimeoutMs: 8000,
+  totalTimeoutMs: 30000
+});
+const LOOP_RESERVE = 6;
+const LOOP_DEFAULT_PATHS = Object.freeze(['docs/', 'tests/', 'scripts/']);
+function resolveLoopPaths(env) {
+  if (env && typeof env.TOOL_LOOP_PATHS === 'string') {
+    const parts = env.TOOL_LOOP_PATHS.split(',').map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 1 && parts.length <= 8) {
+      const valid = parts.every(p => /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*\/$/.test(p) && !p.startsWith('.'));
+      if (valid) {
+        return [...parts];
+      }
+    }
+  }
+  if (env && env.TOOL_LOOP_PATHS !== undefined && env.TOOL_LOOP_PATHS !== null && env.TOOL_LOOP_PATHS !== '') {
+    return null;
+  }
+  return [...LOOP_DEFAULT_PATHS];
+}
 
 const SUBREQUEST_LIMIT = 50;
 const CATALOG_MAX_READS = 16;
@@ -331,6 +362,95 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     }
   };
 
+  const callModelLoop = async (basePrompt, ref) => {
+    if (!env || env.TOOL_LOOP_MODE !== 'on') {
+      return { ok: false, error: 'loop_disabled', outcome: 'disabled' };
+    }
+    if (!hasValidRepoEnv(env) || typeof basePrompt !== 'string' || basePrompt === '' || typeof ref !== 'string' || !/^\b[0-9a-f]{40}\b$/.test(ref)) {
+      return { ok: false, error: 'bad_input', outcome: 'invalid' };
+    }
+    const resolved = resolveModelConfig(env);
+    if (!resolved.ok) {
+      return { ok: false, error: 'model_config_invalid', outcome: 'invalid' };
+    }
+    const needed = 1 + LOOP_POLICY.maxReadCalls + LOOP_POLICY.maxTurns;
+    const loopPaths = resolveLoopPaths(env);
+    if (loopPaths === null) {
+      return { ok: false, error: 'bad_loop_paths', outcome: 'invalid' };
+    }
+    const loopPolicy = Object.freeze({ ...LOOP_POLICY, allowedPrefixes: loopPaths });
+    const loopStartedAt = clock();
+    const loopController = new AbortController();
+    let loopTimer;
+    if (SUBREQUEST_LIMIT - externalFetches - needed < LOOP_RESERVE) {
+      return { ok: false, error: 'budget', outcome: 'skipped_budget' };
+    }
+    loopTimer = setTimeout(() => loopController.abort(), LOOP_POLICY.totalTimeoutMs);
+    let fsRes;
+    try {
+      fsRes = await createGithubTreeFs({
+        owner: env.GH_OWNER,
+        repo: env.GH_REPO,
+        sha: ref,
+        token: env.GH_READ_TOKEN,
+        fetchImpl: doFetch,
+        maxReads: LOOP_POLICY.maxReadCalls,
+        signal: loopController.signal
+      });
+    } catch {
+      clearTimeout(loopTimer);
+      return { ok: false, error: 'tree_unavailable', outcome: 'unavailable' };
+    }
+    if (!fsRes.ok) {
+      clearTimeout(loopTimer);
+      return { ok: false, error: fsRes.error, outcome: 'unavailable' };
+    }
+    const callTurn = async (prompt) => {
+      if (SUBREQUEST_LIMIT - externalFetches <= LOOP_RESERVE) {
+        return { ok: false, error: 'budget' };
+      }
+      try {
+        const remainingTotalMs = LOOP_POLICY.totalTimeoutMs - (clock() - loopStartedAt);
+        if (remainingTotalMs <= 0) {
+          return { ok: false, error: 'timeout' };
+        }
+        return await callModel({ ...resolved.config, prompt, mode: 'turn', fetchImpl: doFetch, timeoutMs: Math.max(1, Math.min(LOOP_POLICY.perCallTimeoutMs, remainingTotalMs)) });
+      } catch {
+        return { ok: false, error: 'model_call_failed' };
+      };
+    };
+    let step;
+    try {
+      step = await runToolStep({
+        fs: fsRes.fs,
+        callTurn,
+        policy: loopPolicy,
+        basePrompt,
+        task: 'repository tool loop'
+      });
+    } catch {
+      clearTimeout(loopTimer);
+      return { ok: false, error: 'loop_failed', outcome: 'invalid' };
+    }
+    clearTimeout(loopTimer);
+    if (step.ok) {
+      return {
+        ok: true,
+        edits: step.edits,
+        outcome: 'done',
+        loop: {
+          calls: step.totals.calls,
+          modelCalls: step.totals.modelCalls,
+          fetchedBytes: step.totals.fetchedBytes,
+          returnedBytes: step.totals.returnedBytes,
+          reads: fsRes.stats().reads
+        }
+      };
+    } else {
+      return { ok: false, error: step.error, outcome: step.outcome, reason: typeof step.reason === 'string' ? step.reason : (typeof step.modelError === 'string' ? step.modelError : undefined) };
+    }
+  };
+
   const getTrustedMainSha = async () => {
     if (!hasValidRepoEnv(env)) return null;
     const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/git/ref/heads/main`;
@@ -388,6 +508,7 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     getClaimSha,
     buildPrompt: (input) => buildPrompt(input),
     callModel: wrappedCallModel,
+    callModelLoop,
     validateEdits: (edits, files) =>
       validateAndApplyEdits(edits, files, { allowedPrefixes: ALLOWED_EDIT_PREFIXES }),
     sha256Hex,
