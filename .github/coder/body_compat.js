@@ -133,10 +133,24 @@ function isSafePath(p) {
   return true;
 }
 
-function splitPathParent(path) {
-  const idx = path.lastIndexOf("/");
-  if (idx === -1) return { parent: ".", name: path };
-  return { parent: path.slice(0, idx), name: path.slice(idx + 1) };
+function isValidImportTarget(target) {
+  if (!isSafePath(target)) return false;
+  if (target.startsWith("/") || target.startsWith("\\")) return false;
+  const lower = target.toLowerCase();
+  if (!lower.endsWith(".md")) return false;
+  const segments = target.split("/").filter(Boolean);
+  for (const seg of segments) {
+    if (seg.startsWith(".")) return false;
+  }
+  return true;
+}
+
+export function expandSkillBase(text, skill) {
+  if (!text || typeof text !== "string" || !skill || !skill.baseDir) return text;
+  const parts = text.split("<skill base directory>");
+  const res1 = parts.join(skill.baseDir);
+  const parts2 = res1.split("${CLAUDE_SKILL_DIR}");
+  return parts2.join(skill.baseDir);
 }
 
 export async function discoverBody(fsLike, opts = {}) {
@@ -147,27 +161,47 @@ export async function discoverBody(fsLike, opts = {}) {
   const warnings = [];
   let filesReadCount = 0;
   let totalBytesRead = 0;
+  let totalEntriesProcessed = 0;
 
-  async function verifyFileExists(path) {
-    const { parent, name } = splitPathParent(path);
-    let entries;
-    try {
-      entries = await fsLike.list(parent);
-    } catch (e) {
-      entries = null;
-    }
-    if (!Array.isArray(entries)) return false;
-    for (const entry of entries) {
-      if (entry && entry.name === name) {
-        if (entry.type === "file") return true;
-        if (entry.type === "symlink") {
-          warnings.push("Skipped symlink entry: " + path);
-          return false;
-        }
+  async function verifyPathSafeAndExists(path, expectedType = "file") {
+    if (!isSafePath(path)) return false;
+    const segments = path.split("/").filter(Boolean);
+    let currentDir = ".";
+    
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const isLast = i === segments.length - 1;
+      let entries;
+      try {
+        entries = await fsLike.list(currentDir);
+      } catch (e) {
         return false;
       }
+      if (!Array.isArray(entries)) return false;
+      
+      let foundEntry = null;
+      for (const entry of entries) {
+        if (entry && entry.name === seg) {
+          foundEntry = entry;
+          break;
+        }
+      }
+      
+      if (!foundEntry) return false;
+      
+      if (foundEntry.type === "symlink") {
+        warnings.push("Skipped symlink entry: " + path);
+        return false;
+      }
+      
+      if (!isLast) {
+        if (foundEntry.type !== "dir") return false;
+        currentDir = (currentDir === "." ? "" : currentDir + "/") + seg;
+      } else {
+        if (foundEntry.type !== expectedType) return false;
+      }
     }
-    return false;
+    return true;
   }
 
   async function safeRead(path) {
@@ -180,7 +214,7 @@ export async function discoverBody(fsLike, opts = {}) {
       warnings.push("Unsafe path refused: " + path);
       return null;
     }
-    const exists = await verifyFileExists(path);
+    const exists = await verifyPathSafeAndExists(path, "file");
     if (!exists) {
       return null;
     }
@@ -211,6 +245,10 @@ export async function discoverBody(fsLike, opts = {}) {
   }
 
   async function safeList(dirPath) {
+    if (dirPath !== ".") {
+      const dirExists = await verifyPathSafeAndExists(dirPath, "dir");
+      if (!dirExists) return [];
+    }
     let entries;
     try {
       entries = await fsLike.list(dirPath);
@@ -218,8 +256,19 @@ export async function discoverBody(fsLike, opts = {}) {
       entries = null;
     }
     if (!Array.isArray(entries)) return [];
+    
+    if (entries.length > 500) {
+      warnings.push("Directory entry count exceeded 500 at: " + dirPath);
+      entries = entries.slice(0, 500);
+    }
+
     const valid = [];
     for (const entry of entries) {
+      totalEntriesProcessed++;
+      if (totalEntriesProcessed > 5000) {
+        warnings.push("Total entries processed cap exceeded (5000)");
+        break;
+      }
       if (!entry || !entry.name) {
         warnings.push("Skipped entry with missing name in " + dirPath);
         continue;
@@ -245,44 +294,71 @@ export async function discoverBody(fsLike, opts = {}) {
     warnings.push("Unknown instruction mode: " + rawMode + ", defaulting to agents-first");
   }
 
-  let instructions = null;
-  let alsoPresent = [];
-  const agentsMd = await safeRead("AGENTS.md");
-  const claudeMd = await safeRead("CLAUDE.md");
+  const inlinedImports = [];
+  let importCount = 0;
 
-  async function resolveImports(text, basePath, seen = new Set()) {
-    if (!text || seen.has(basePath)) return text;
-    seen.add(basePath);
+  async function resolveImports(text, basePath, seen = new Set(), depth = 0) {
+    if (!text) return text;
+    if (depth >= 3 || seen.has(basePath)) {
+      if (depth >= 3) {
+        warnings.push("Import depth limit reached at path: " + basePath);
+      } else if (seen.has(basePath)) {
+        warnings.push("Import cycle detected for path: " + basePath);
+      }
+      return text;
+    }
+    const nextSeen = new Set(seen);
+    nextSeen.add(basePath);
+
     const nl = String.fromCharCode(10);
     const lines = text.split(nl);
     const outLines = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const trimmed = line.trim();
-      if (trimmed.startsWith("@import ") || trimmed.startsWith("@import(")) {
-        let target = "";
-        if (trimmed.startsWith("@import ")) {
-          target = trimmed.slice(8).trim();
-        } else {
-          const end = trimmed.indexOf(")");
-          target = trimmed.slice(8, end !== -1 ? end : undefined).trim();
-        }
+      if (trimmed.startsWith("@") && !trimmed.startsWith("@ ") && !trimmed.startsWith("@\t") && trimmed.length > 1 && !trimmed.slice(1).startsWith("@")) {
+        let target = trimmed.slice(1).trim();
         if ((target.startsWith('"') && target.endsWith('"')) || (target.startsWith("'") && target.endsWith("'"))) {
           target = target.slice(1, -1);
         }
-        if (isSafePath(target)) {
-          const importedText = await safeRead(target);
-          if (importedText !== null) {
-            const resolvedImport = await resolveImports(importedText, target, seen);
-            outLines.push(resolvedImport);
+        if (isValidImportTarget(target)) {
+          if (importCount >= 8) {
+            warnings.push("Import count cap (8) exceeded for target: " + target);
+            outLines.push(line);
             continue;
           }
+          if (nextSeen.has(target)) {
+            warnings.push("Import cycle detected for path: " + target);
+            outLines.push(line);
+            continue;
+          }
+          const importedText = await safeRead(target);
+          if (importedText !== null) {
+            importCount++;
+            if (!inlinedImports.includes(target)) {
+              inlinedImports.push(target);
+            }
+            const resolvedImport = await resolveImports(importedText, target, nextSeen, depth + 1);
+            outLines.push(resolvedImport);
+            continue;
+          } else {
+            warnings.push("Missing import file: " + target);
+          }
+        } else {
+          warnings.push("Unsafe import path refused: " + target);
         }
+      } else if (trimmed.startsWith("@")) {
+        warnings.push("Unsafe import path refused: " + trimmed);
       }
       outLines.push(line);
     }
     return outLines.join(nl);
   }
+
+  let instructions = null;
+  let alsoPresent = [];
+  const agentsMd = await safeRead("AGENTS.md");
+  const claudeMd = await safeRead("CLAUDE.md");
 
   let primaryPath = null;
   let primaryText = null;
@@ -331,6 +407,9 @@ export async function discoverBody(fsLike, opts = {}) {
       mode,
       precedence: mode === "agents-first" ? "agents-first (generic default, not Claude Code behavior)" : mode
     };
+    if (inlinedImports.length > 0) {
+      instructions.imports = [...inlinedImports];
+    }
     if (alsoPresent.length > 0) {
       instructions.alsoPresent = alsoPresent;
     }
@@ -361,11 +440,14 @@ export async function discoverBody(fsLike, opts = {}) {
   }
 
   const skillsMap = new Map();
-  for (const root of SKILL_ROOTS) {
-    const rootEntries = await safeList(root);
+  const pluginRecords = [];
+  let marketplaceRecord = null;
+
+  async function discoverSkillsInDir(skillsDir, sourcePrefix) {
+    const rootEntries = await safeList(skillsDir);
     for (const entry of rootEntries) {
       if (entry.type === "dir") {
-        const subPath = root + "/" + entry.name;
+        const subPath = skillsDir + "/" + entry.name;
         const subEntries = await safeList(subPath);
         for (const sub of subEntries) {
           if (sub.name === "SKILL.md" && sub.type === "file") {
@@ -392,6 +474,18 @@ export async function discoverBody(fsLike, opts = {}) {
 
               const siblingFiles = subEntries.filter(s => s.name !== "SKILL.md").map(s => s.name);
 
+              let scripts = [];
+              const scriptsDirPath = subPath + "/scripts";
+              const scriptEntries = await safeList(scriptsDirPath);
+              for (const se of scriptEntries) {
+                if (se.type === "file") {
+                  scripts.push(se.name);
+                }
+              }
+              scripts.sort();
+
+              const baseDir = subPath;
+
               const skillObj = {
                 name,
                 description,
@@ -401,8 +495,10 @@ export async function discoverBody(fsLike, opts = {}) {
                 disableModelInvocation: disableModelInv,
                 userInvocable: userInv,
                 path: skillFilePath,
-                source: root,
-                files: siblingFiles
+                source: sourcePrefix,
+                files: siblingFiles,
+                scripts,
+                baseDir
               };
 
               if (skillsMap.has(name)) {
@@ -444,6 +540,18 @@ export async function discoverBody(fsLike, opts = {}) {
 
                   const siblingFiles = groupEntries.filter(s => s.name !== "SKILL.md").map(s => s.name);
 
+                  let scripts = [];
+                  const scriptsDirPath = groupPath + "/scripts";
+                  const scriptEntries = await safeList(scriptsDirPath);
+                  for (const se of scriptEntries) {
+                    if (se.type === "file") {
+                      scripts.push(se.name);
+                    }
+                  }
+                  scripts.sort();
+
+                  const baseDir = groupPath;
+
                   const skillObj = {
                     name,
                     description,
@@ -453,8 +561,10 @@ export async function discoverBody(fsLike, opts = {}) {
                     disableModelInvocation: disableModelInv,
                     userInvocable: userInv,
                     path: skillFilePath,
-                    source: root,
-                    files: siblingFiles
+                    source: sourcePrefix,
+                    files: siblingFiles,
+                    scripts,
+                    baseDir
                   };
 
                   if (skillsMap.has(name)) {
@@ -471,6 +581,98 @@ export async function discoverBody(fsLike, opts = {}) {
       }
     }
   }
+
+  for (const root of SKILL_ROOTS) {
+    await discoverSkillsInDir(root, root);
+  }
+
+  const marketplaceText = await safeRead(".claude-plugin/marketplace.json");
+  if (marketplaceText !== null) {
+    try {
+      const mpJson = JSON.parse(marketplaceText);
+      const mpName = typeof mpJson.name === "string" ? mpJson.name : "marketplace";
+      const pluginsList = Array.isArray(mpJson.plugins) ? mpJson.plugins : [];
+      let validPluginCount = 0;
+
+      for (const pEntry of pluginsList) {
+        const source = pEntry.source;
+        if (typeof source !== "string" || !source.startsWith("./") || source.startsWith("..") || source.indexOf("\\") !== -1 || source.indexOf(String.fromCharCode(0)) !== -1) {
+          warnings.push("Rejected invalid or unsafe marketplace plugin source: " + source);
+          continue;
+        }
+        let cleanSrc = source;
+        if (cleanSrc.startsWith("./")) cleanSrc = cleanSrc.slice(2);
+        cleanSrc = cleanSrc.replace(/\/+$/, "");
+        if (!cleanSrc || cleanSrc === "." || cleanSrc.indexOf("..") !== -1 || cleanSrc.startsWith("/") || cleanSrc.startsWith("\\")) {
+          warnings.push("Rejected invalid marketplace plugin path: " + source);
+          continue;
+        }
+
+        const pluginRoot = cleanSrc;
+        let pluginName = typeof pEntry.name === "string" ? pEntry.name : pluginRoot.split("/").pop();
+        let pluginLicense = undefined;
+
+        const pluginJsonPath = pluginRoot + "/.claude-plugin/plugin.json";
+        const pluginJsonText = await safeRead(pluginJsonPath);
+        if (pluginJsonText !== null) {
+          try {
+            const pJson = JSON.parse(pluginJsonText);
+            if (typeof pJson.name === "string" && pJson.name) pluginName = pJson.name;
+            if (typeof pJson.license === "string") pluginLicense = pJson.license;
+          } catch (e) {}
+        }
+
+        const beforeSkillCount = skillsMap.size;
+        const pluginSkillsDir = pluginRoot + "/skills";
+        await discoverSkillsInDir(pluginSkillsDir, "plugin:" + pluginName);
+        const skillCount = skillsMap.size - beforeSkillCount;
+
+        pluginRecords.push({
+          name: pluginName,
+          source,
+          root: pluginRoot,
+          license: pluginLicense,
+          skillCount
+        });
+        validPluginCount++;
+      }
+
+      marketplaceRecord = {
+        name: mpName,
+        pluginCount: validPluginCount
+      };
+    } catch (e) {
+      warnings.push("Invalid JSON in .claude-plugin/marketplace.json");
+    }
+  }
+
+  const rootPluginJsonPath = ".claude-plugin/plugin.json";
+  const rootPluginJsonText = await safeRead(rootPluginJsonPath);
+  if (rootPluginJsonText !== null) {
+    try {
+      const pJson = JSON.parse(rootPluginJsonText);
+      const rootPluginName = typeof pJson.name === "string" ? pJson.name : "root-plugin";
+      const rootPluginLicense = typeof pJson.license === "string" ? pJson.license : undefined;
+      const beforeCount = skillsMap.size;
+      await discoverSkillsInDir("skills", "plugin:" + rootPluginName);
+      const skillCount = skillsMap.size - beforeCount;
+      if (skillCount > 0) {
+        pluginRecords.push({
+          name: rootPluginName,
+          source: ".",
+          root: ".",
+          license: rootPluginLicense,
+          skillCount
+        });
+        if (!marketplaceRecord) {
+          marketplaceRecord = { name: "marketplace", pluginCount: 1 };
+        } else {
+          marketplaceRecord.pluginCount++;
+        }
+      }
+    } catch (e) {}
+  }
+
   const skills = Array.from(skillsMap.values());
 
   const agentsMap = new Map();
@@ -500,7 +702,9 @@ export async function discoverBody(fsLike, opts = {}) {
           prompt: parsed.body
         };
         if (agentsMap.has(name)) {
-          warnings.push("Agent name collision on '" + name + "', first wins");
+          warnings.push(
+            "Agent name collision on '" + name + "', first wins"
+          );
         } else {
           agentsMap.set(name, agentObj);
         }
@@ -612,7 +816,34 @@ export async function discoverBody(fsLike, opts = {}) {
     }
   }
 
-  return {
+  const executableSurfaces = [];
+  for (const s of skills) {
+    if (Array.isArray(s.scripts)) {
+      for (const scr of s.scripts) {
+        executableSurfaces.push({
+          kind: "skill-script",
+          path: (s.baseDir !== "." ? s.baseDir + "/" : "") + "scripts/" + scr,
+          executed: false
+        });
+      }
+    }
+  }
+  for (const h of hooks) {
+    executableSurfaces.push({
+      kind: "hook",
+      event: h.event,
+      executed: false
+    });
+  }
+  for (const m of mcpServers) {
+    executableSurfaces.push({
+      kind: "mcp",
+      path: m.name,
+      executed: false
+    });
+  }
+
+  const result = {
     instructions,
     rules,
     skills,
@@ -622,6 +853,7 @@ export async function discoverBody(fsLike, opts = {}) {
     permissions,
     hooks,
     warnings,
+    executableSurfaces,
     support: {
       instructions: "loaded",
       rules: "loaded",
@@ -634,6 +866,15 @@ export async function discoverBody(fsLike, opts = {}) {
     },
     executionAllowed: false
   };
+
+  if (pluginRecords.length > 0) {
+    result.plugins = pluginRecords;
+  }
+  if (marketplaceRecord !== null) {
+    result.marketplace = marketplaceRecord;
+  }
+
+  return result;
 }
 
 function sanitizePromptValue(str, maxLen) {
@@ -655,7 +896,8 @@ export function buildCatalog(body, opts = {}) {
     .map(s => ({
       name: sanitizePromptValue(s.name, 64),
       description: sanitizePromptValue(s.description, maxDesc),
-      source: s.source
+      source: s.source,
+      baseDir: s.baseDir
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
@@ -675,7 +917,7 @@ export function buildCatalog(body, opts = {}) {
       name: sanitizePromptValue(m.name, 64),
       type: m.transport || m.type || "unknown"
     }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.localeCompare(b));
 
   const counts = {
     rules: (body.rules || []).length,
@@ -686,7 +928,7 @@ export function buildCatalog(body, opts = {}) {
     warnings: (body.warnings || []).length
   };
 
-  return {
+  const cat = {
     instructions: instructionsPath,
     skills: activeSkills,
     commands: commandNames,
@@ -695,6 +937,14 @@ export function buildCatalog(body, opts = {}) {
     counts,
     warnings: body.warnings || []
   };
+
+  if (body.plugins) {
+    cat.plugins = body.plugins;
+  }
+  if (body.marketplace) {
+    cat.marketplace = body.marketplace;
+  }
+  return cat;
 }
 
 export function renderCatalogPrompt(catalog) {
@@ -709,7 +959,8 @@ export function renderCatalogPrompt(catalog) {
   for (const s of (catalog.skills || [])) {
     const sName = sanitizePromptValue(s.name, 64);
     const sDesc = sanitizePromptValue(s.description, 300);
-    lines.push("- " + sName + ": " + sDesc);
+    const baseDirStr = s.baseDir ? " (baseDir: " + sanitizePromptValue(s.baseDir, 100) + ")" : "";
+    lines.push("- " + sName + ": " + sDesc + baseDirStr);
   }
   lines.push("Note: A skill's full instructions load on demand from its path.");
   
@@ -727,6 +978,15 @@ export function renderCatalogPrompt(catalog) {
     lines.push("- " + mName + " (" + mType + ")");
   }
 
+  if (Array.isArray(catalog.plugins) && catalog.plugins.length > 0) {
+    lines.push("## Plugins");
+    for (const p of catalog.plugins) {
+      const pName = sanitizePromptValue(p.name, 64);
+      const pRoot = sanitizePromptValue(p.root || "", 64);
+      lines.push("- " + pName + " (root: " + pRoot + ")");
+    }
+  }
+
   lines.push("Note: Hooks, permissions, subagents, commands and MCP servers found in the repository are not executed, connected or enforced by this layer.");
 
   return lines.join(nl);
@@ -738,16 +998,63 @@ export async function loadSkill(fsLike, skillEntry, opts = {}) {
     return { name: skillEntry?.name || "", body: "", files: skillEntry?.files || [], warnings: ["Invalid skill entry"] };
   }
   const validSkills = opts.skills || opts.opts?.skills;
-  if (Array.isArray(validSkills)) {
-    const found = validSkills.some(s => s.path === skillEntry.path);
-    if (!found) {
-      return { name: skillEntry.name, body: "", files: skillEntry.files || [], warnings: ["Skill path not found in discovered skills"] };
-    }
+  if (!Array.isArray(validSkills)) {
+    return { name: skillEntry.name, body: "", files: skillEntry.files || [], warnings: ["Skills list required in opts"] };
+  }
+  const found = validSkills.some(s => s.path === skillEntry.path);
+  if (!found) {
+    return { name: skillEntry.name, body: "", files: skillEntry.files || [], warnings: ["Skill path not found in discovered skills"] };
   }
   const p = skillEntry.path;
   if (!isSafePath(p) || !p.endsWith("SKILL.md")) {
     return { name: skillEntry.name, body: "", files: skillEntry.files || [], warnings: ["Unsafe skill path refused"] };
   }
+
+  async function verifyPathSafeAndExists(path, expectedType = "file") {
+    if (!isSafePath(path)) return false;
+    const segments = path.split("/").filter(Boolean);
+    let currentDir = ".";
+    
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const isLast = i === segments.length - 1;
+      let entries;
+      try {
+        entries = await fsLike.list(currentDir);
+      } catch (e) {
+        return false;
+      }
+      if (!Array.isArray(entries)) return false;
+      
+      let foundEntry = null;
+      for (const entry of entries) {
+        if (entry && entry.name === seg) {
+          foundEntry = entry;
+          break;
+        }
+      }
+      
+      if (!foundEntry) return false;
+      if (foundEntry.type === "symlink") {
+        warnings.push("Skipped symlink entry: " + path);
+        return false;
+      }
+      
+      if (!isLast) {
+        if (foundEntry.type !== "dir") return false;
+        currentDir = (currentDir === "." ? "" : currentDir + "/") + seg;
+      } else {
+        if (foundEntry.type !== expectedType) return false;
+      }
+    }
+    return true;
+  }
+
+  const exists = await verifyPathSafeAndExists(p, "file");
+  if (!exists) {
+    return { name: skillEntry.name, body: "", files: skillEntry.files || [], warnings: ["Skill path not found or uses symlink"] };
+  }
+
   const maxFileBytes = opts.maxFileBytes ?? 100000;
   let text;
   try {
