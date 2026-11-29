@@ -250,7 +250,7 @@ const defaultHandler = {
     }
 
     try {
-    if (url.pathname === '/coder/claim' || url.pathname === '/coder/result') {
+    if (url.pathname === '/coder/claim' || url.pathname === '/coder/result' || url.pathname === '/coder/repair') {
       const stub = env.TASKS.get(env.TASKS.idFromName('main'));
       const routeEnv = { ...env, WORKER_URL: env.PUBLIC_BASE, GH_REPO: `${env.GH_OWNER}/${env.GH_TASK_REPO}` };
       const coderRes = await handleCoderRequest(request, routeEnv, makeCoderDeps({ env: { ...env, GH_REPO: env.GH_TASK_REPO }, stub, fetchImpl: fetch }));
