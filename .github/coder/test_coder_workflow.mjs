@@ -168,7 +168,7 @@ function checkJobGraphAndPermissions(doc) {
 
   for (const [jobName, job] of Object.entries(jobs)) {
     const perms = job?.permissions ?? {};
-    if (perms['id-token'] === 'write' && jobName !== 'claim' && jobName !== 'publish') {
+    if (perms['id-token'] === 'write' && jobName !== 'claim' && jobName !== 'publish' && jobName !== 'repair2' && jobName !== 'repair3') {
       violations.push(`id-token: write not allowed in job "${jobName}"`);
     }
     if (perms.contents === 'write' && jobName !== 'publish') {
@@ -519,4 +519,3 @@ test('negative control 12: test job step renamed', () => {
   const violations = runAllLintChecks(doc, rawYaml);
   assert.ok(violations.length > 0);
 });
-

@@ -158,7 +158,7 @@ function parseAndCanonicalizeEdits(editsFile) {
   return { edits, canonicalPayload };
 }
 
-function evaluateTestJobJson(jobJsonPath, expectedRunId, expectedRunAttempt, expectedHeadSha) {
+function evaluateTestJobJson(jobJsonPath, expectedRunId, expectedRunAttempt, expectedHeadSha, expectedJobName = 'test') {
   try {
     const raw = fs.readFileSync(jobJsonPath, 'utf8');
     const job = JSON.parse(raw);
@@ -166,7 +166,7 @@ function evaluateTestJobJson(jobJsonPath, expectedRunId, expectedRunAttempt, exp
       return { ok: false, reason: 'unreadable_or_invalid_json' };
     }
 
-    if (job.name !== 'test') {
+    if (job.name !== expectedJobName) {
       return { ok: false, reason: 'job_name_not_test' };
     }
     if (job.status !== 'completed') {
@@ -421,7 +421,7 @@ async function handlePublish(args) {
     'test-job-json',
     'test-log',
     'out',
-  ], ['source-head-sha']);
+  ], ['source-head-sha', 'test-job-name']);
 
   const taskId = flags['task-id'];
   const editsShaArg = flags['edits-sha256'];
@@ -511,7 +511,9 @@ async function handlePublish(args) {
     fail(6, pathCheck && pathCheck.detail ? pathCheck.detail : 'Patch path validation failed');
   }
 
-  const testEval = evaluateTestJobJson(testJobJsonFile, runIdNum, runAttemptNum, sourceHeadShaArg);
+  const jobNameFlag = typeof flags['test-job-name'] === 'string' && flags['test-job-name'].length > 0 ? flags['test-job-name'] : 'test';
+  if (!/^test(-r[23])?$/.test(jobNameFlag)) { fail(2, 'invalid_test_job_name'); }
+  const testEval = evaluateTestJobJson(testJobJsonFile, runIdNum, runAttemptNum, sourceHeadShaArg, jobNameFlag);
   const testOk = testEval.ok === true;
 
   let logBytes = Buffer.alloc(0);

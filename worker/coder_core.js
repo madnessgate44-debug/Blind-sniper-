@@ -3,6 +3,8 @@ const TASK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const SHA40_RE = /^[0-9a-f]{40}$/;
 const SHA64_RE = /^[0-9a-f]{64}$/;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_ROUNDS = 3;
+export const CODER_MAX_ROUNDS = MAX_ROUNDS;
 const BRANCH_RE = /^bs\/[A-Za-z0-9_-]{1,80}$/;
 
 function isPlainObject(val) {
@@ -109,6 +111,22 @@ export class CoderState {
           )`
         )
         .toArray();
+
+      try {
+        this.sql.exec(`ALTER TABLE coder_claims ADD COLUMN rounds INTEGER NOT NULL DEFAULT 1`).toArray();
+      } catch (err) {
+        if (!err || typeof err.message !== 'string' || !err.message.includes('duplicate column')) {
+          throw err;
+        }
+      }
+
+      try {
+        this.sql.exec(`ALTER TABLE coder_claims ADD COLUMN repair_state TEXT NOT NULL DEFAULT 'none'`).toArray();
+      } catch (err) {
+        if (!err || typeof err.message !== 'string' || !err.message.includes('duplicate column')) {
+          throw err;
+        }
+      }
     });
   }
 
@@ -239,6 +257,103 @@ export class CoderState {
     }
   }
 
+  reserveRepair(input) {
+    try {
+      if (!isPlainObject(input)) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      const { task_id, run_id, prev_edits_sha256, day, maxPerDay, now } = input;
+
+      if (typeof task_id !== 'string' || !TASK_ID_RE.test(task_id)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof run_id !== 'string' || run_id.length === 0) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof prev_edits_sha256 !== 'string' || !SHA64_RE.test(prev_edits_sha256)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (!isValidDay(day)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof maxPerDay !== 'number' || !Number.isInteger(maxPerDay) || maxPerDay <= 0) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      return this.txn(() => {
+        const claimRows = this.sql
+          .exec(
+            'SELECT task_id, run_id, state, repair_state, rounds, edits_sha256 FROM coder_claims WHERE task_id = ?',
+            task_id
+          )
+          .toArray();
+
+        if (!claimRows || claimRows.length === 0) {
+          return { ok: false, error: 'no_claim' };
+        }
+
+        const row = claimRows[0];
+
+        if (row.run_id !== run_id) {
+          return { ok: false, error: 'run_mismatch' };
+        }
+
+        if (row.state === 'result_recorded') {
+          return { ok: false, error: 'already_recorded' };
+        }
+
+        if (row.state !== 'edits_bound') {
+          return { ok: false, error: 'not_bound' };
+        }
+
+        if (row.repair_state === 'reserved') {
+          return { ok: false, error: 'repair_in_progress' };
+        }
+
+        if (Number(row.rounds) >= MAX_ROUNDS) {
+          return { ok: false, error: 'repair_cap' };
+        }
+
+        if (row.edits_sha256 !== prev_edits_sha256) {
+          return { ok: false, error: 'stale_edits' };
+        }
+
+        const quotaRows = this.sql
+          .exec('SELECT calls FROM coder_quota WHERE day = ?', day)
+          .toArray();
+        const used = quotaRows && quotaRows.length > 0 ? Number(quotaRows[0].calls) || 0 : 0;
+
+        if (used >= maxPerDay) {
+          return { ok: false, error: 'quota_exceeded' };
+        }
+
+        this.sql
+          .exec(
+            `UPDATE coder_claims
+             SET rounds = rounds + 1, repair_state = 'reserved'
+             WHERE task_id = ? AND state = 'edits_bound'`,
+            task_id
+          )
+          .toArray();
+
+        if (quotaRows && quotaRows.length > 0) {
+          this.sql
+            .exec('UPDATE coder_quota SET calls = ? WHERE day = ?', used + 1, day)
+            .toArray();
+        } else {
+          this.sql
+            .exec('INSERT INTO coder_quota (day, calls) VALUES (?, ?)', day, 1)
+            .toArray();
+        }
+
+        return { ok: true, round: Number(row.rounds) + 1 };
+      });
+    } catch {
+      return { ok: false, error: 'internal_error' };
+    }
+  }
+
   bindEdits(input) {
     try {
       if (!isPlainObject(input)) {
@@ -297,6 +412,136 @@ export class CoderState {
              WHERE task_id = ?`,
             edits_sha256,
             task_id
+          )
+          .toArray();
+
+        return { ok: true };
+      });
+    } catch {
+      return { ok: false, error: 'internal_error' };
+    }
+  }
+
+  bindRepairEdits(input) {
+    try {
+      if (!isPlainObject(input)) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      const { task_id, run_id, round, prev_edits_sha256, edits_sha256 } = input;
+
+      if (typeof task_id !== 'string' || !TASK_ID_RE.test(task_id)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof run_id !== 'string' || run_id.length === 0) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof round !== 'number' || !Number.isInteger(round)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof prev_edits_sha256 !== 'string' || !SHA64_RE.test(prev_edits_sha256)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof edits_sha256 !== 'string' || !SHA64_RE.test(edits_sha256)) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      return this.txn(() => {
+        const claimRows = this.sql
+          .exec(
+            'SELECT task_id, run_id, state, repair_state, rounds, edits_sha256 FROM coder_claims WHERE task_id = ?',
+            task_id
+          )
+          .toArray();
+
+        if (!claimRows || claimRows.length === 0) {
+          return { ok: false, error: 'no_claim' };
+        }
+
+        const row = claimRows[0];
+
+        if (row.run_id !== run_id) {
+          return { ok: false, error: 'run_mismatch' };
+        }
+
+        if (row.state !== 'edits_bound') {
+          return { ok: false, error: 'not_bound' };
+        }
+
+        if (row.repair_state !== 'reserved') {
+          return { ok: false, error: 'not_reserved' };
+        }
+
+        if (Number(row.rounds) !== round) {
+          return { ok: false, error: 'round_mismatch' };
+        }
+
+        if (row.edits_sha256 !== prev_edits_sha256) {
+          return { ok: false, error: 'stale_edits' };
+        }
+
+        this.sql
+          .exec(
+            `UPDATE coder_claims
+             SET edits_sha256 = ?, repair_state = 'bound'
+             WHERE task_id = ? AND repair_state = 'reserved' AND edits_sha256 = ?`,
+            edits_sha256,
+            task_id,
+            prev_edits_sha256
+          )
+          .toArray();
+
+        return { ok: true };
+      });
+    } catch {
+      return { ok: false, error: 'internal_error' };
+    }
+  }
+
+  releaseRepair(input) {
+    try {
+      if (!isPlainObject(input)) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      const { task_id, run_id, round } = input;
+
+      if (typeof task_id !== 'string' || !TASK_ID_RE.test(task_id)) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof run_id !== 'string' || run_id.length === 0) {
+        return { ok: false, error: 'bad_input' };
+      }
+      if (typeof round !== 'number' || !Number.isInteger(round)) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      return this.txn(() => {
+        const claimRows = this.sql
+          .exec(
+            'SELECT task_id, run_id, repair_state, rounds FROM coder_claims WHERE task_id = ?',
+            task_id
+          )
+          .toArray();
+
+        if (!claimRows || claimRows.length === 0) {
+          return { ok: false, error: 'not_reserved' };
+        }
+
+        const row = claimRows[0];
+
+        if (row.run_id !== run_id || row.repair_state !== 'reserved' || Number(row.rounds) !== round) {
+          return { ok: false, error: 'not_reserved' };
+        }
+
+        this.sql
+          .exec(
+            `UPDATE coder_claims
+             SET repair_state = 'failed'
+             WHERE task_id = ? AND run_id = ? AND repair_state = 'reserved' AND rounds = ?`,
+            task_id,
+            run_id,
+            round
           )
           .toArray();
 
