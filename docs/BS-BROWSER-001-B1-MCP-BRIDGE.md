@@ -76,3 +76,8 @@ The stdio process does not expose a network listener. An MCP-capable host must l
 | General browsing security and authenticated profiles | Public HTTPS was exercised with host controls; redirect/SSRF/DNS-rebinding review and authenticated-profile workflow remain unverified | [B] B3 not complete |
 
 The live browser workflow above was driven by a test harness inside the sandbox, **not by ChatGPT invoking Blind Sniper directly**. Do not mark B1 complete until the real ChatGPT-to-MCP-to-Chromium path works in one conversation. Do not mark B2 as a permanent host until zero-cost eligibility, retention and restart behavior are verified. Do not mark B3 complete until redirect/SSRF controls and authenticated-profile handling pass adversarial tests.
+
+## See also
+
+- [BS-BROWSER-001 — native MCP browser bridge](BS-BROWSER-001-B1-MCP-BRIDGE.md) - This document details the native MCP browser bridge, its interface, configuration, safety, and verification status.
+- [Blind Sniper — connector and capability inventory](BS-CONNECTOR-CAPABILITY-REGISTRY.md) - This document inventories Blind Sniper's native tools, connector contracts, external integrations, and remaining enablement work.
