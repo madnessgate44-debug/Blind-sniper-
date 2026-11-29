@@ -278,7 +278,7 @@ jobs:
 
   prepare2:
     needs: [claim, repair2]
-    if: needs.repair2.outputs.ran == 'true'
+    if: always() && needs.repair2.result == 'success' && needs.repair2.outputs.ran == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -339,6 +339,7 @@ jobs:
   test2:
     name: test-r2
     needs: [prepare2]
+    if: always() && needs.prepare2.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {}
@@ -486,7 +487,7 @@ jobs:
 
   prepare3:
     needs: [claim, repair3]
-    if: needs.repair3.outputs.ran == 'true'
+    if: always() && needs.repair3.result == 'success' && needs.repair3.outputs.ran == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -547,6 +548,7 @@ jobs:
   test3:
     name: test-r3
     needs: [prepare3]
+    if: always() && needs.prepare3.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions: {}
