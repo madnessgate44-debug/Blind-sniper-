@@ -1,3 +1,5 @@
+import { buildPlanPrompt, parsePlanText, validatePlan, filterPlannableFiles, planSha256 } from './plan_core.js';
+
 export const WORKFLOWS = {
   run_tests: [
     'blind-sniper-runtime.yml',
@@ -126,10 +128,22 @@ export const TASK_TOOLS = [
         kind: { type: 'string', enum: ['run_tests', 'agent_smoke', 'coder_change'] },
         spec_goal: { type: 'string', maxLength: 4000, optional: true },
         spec_paths: { type: 'string', maxLength: 1200, optional: true },
+        plan_sha256: { type: 'string', pattern: '^[0-9a-f]{64}$', optional: true },
         idempotency_key: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,64}$' },
         workflow: { type: 'string', optional: true },
       },
       required: ['title', 'kind', 'idempotency_key'],
+    },
+  },
+  {
+    name: 'plan_task',
+    description: 'Plans a coding task from a goal only. Reads the allowlisted repo file list, asks the model to propose at most 3 paths, and validates them with fixed rules (roots tests, scripts, docs only; at least one script and one test). It creates, approves and runs nothing. Pass spec_goal, spec_paths and plan_sha256 from the result to create_task to bind the plan.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', minLength: 10, maxLength: 4000 },
+      },
+      required: ['goal'],
     },
   },
   {
@@ -247,6 +261,7 @@ export async function callTaskTool(name, args, ctx) {
 
   const needsTaskScope = [
     'create_task',
+    'plan_task',
     'request_approval',
     'dispatch_agent',
     'run_tests',
@@ -298,7 +313,19 @@ export async function callTaskTool(name, args, ctx) {
               return { ok: false, error: 'invalid_args: bad coder_change spec' };
             }
           }
-          spec = { goal, paths };
+          if (args.plan_sha256 !== undefined) {
+            const planCheck = validatePlan({ title: 'plan', paths, rationale: '' });
+            if (!planCheck.ok) {
+              return { ok: false, error: 'invalid_args: plan outside scope' };
+            }
+            const expected = await planSha256(goal, paths);
+            if (expected !== args.plan_sha256) {
+              return { ok: false, error: 'invalid_args: plan_sha256 mismatch' };
+            }
+            spec = { goal, paths, plan_sha256: args.plan_sha256 };
+          } else {
+            spec = { goal, paths };
+          }
         } else if (args.spec_goal !== undefined || args.spec_paths !== undefined) {
           return { ok: false, error: 'invalid_args: spec only allowed for coder_change' };
         }
@@ -315,6 +342,46 @@ export async function callTaskTool(name, args, ctx) {
           now: now(),
         });
         return { ok: true, data: { task_id: result.task.id, created: result.created, status: result.task.status } };
+      }
+
+      case 'plan_task': {
+        if (typeof ctx.listRepoFiles !== 'function' || typeof ctx.planModel !== 'function') {
+          return { ok: false, error: 'planner_unavailable' };
+        }
+        const goal = args.goal.trim();
+        const listed = await ctx.listRepoFiles();
+        if (!listed || !listed.ok || !Array.isArray(listed.paths)) {
+          return { ok: false, error: 'planner_unavailable' };
+        }
+        const files = filterPlannableFiles(listed.paths);
+        const promptRes = buildPlanPrompt({ goal, files });
+        if (!promptRes.ok) {
+          return { ok: false, error: 'invalid_args: bad goal' };
+        }
+        const modelRes = await ctx.planModel(promptRes.prompt);
+        if (!modelRes || !modelRes.ok || typeof modelRes.text !== 'string') {
+          return { ok: false, error: modelRes && modelRes.error === 'model_quota' ? 'model_quota' : 'planner_failed' };
+        }
+        const parsed = parsePlanText(modelRes.text);
+        if (!parsed.ok) {
+          return { ok: false, error: 'plan_invalid: ' + parsed.error };
+        }
+        const valid = validatePlan(parsed.plan);
+        if (!valid.ok) {
+          return { ok: false, error: 'plan_invalid: ' + valid.error };
+        }
+        const sha = await planSha256(goal, valid.plan.paths);
+        return {
+          ok: true,
+          data: {
+            plan: valid.plan,
+            spec_goal: goal,
+            spec_paths: valid.plan.paths.join('\n'),
+            plan_sha256: sha,
+            executed: false,
+            approved: false,
+          },
+        };
       }
 
       case 'request_approval': {
@@ -789,4 +856,4 @@ export async function callTaskTool(name, args, ctx) {
     console.error(`Internal error in callTaskTool for ${name}:`, e);
     return { ok: false, error: 'internal_error' };
   }
-      }
+}
