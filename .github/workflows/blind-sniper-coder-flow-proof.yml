@@ -103,6 +103,10 @@ jobs:
           git config --global user.name ci
           node --test .github/coder/test_*.mjs
 
+      - name: Run harness selftests
+        working-directory: .github/coder/harness
+        run: python3 -m unittest -v test_harness_selftest test_harness_hardening
+
   test:
     name: test
     needs: prepare
