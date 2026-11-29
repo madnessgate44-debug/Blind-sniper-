@@ -200,11 +200,433 @@ jobs:
             ${{ runner.temp }}/flow/out/summary.json
           if-no-files-found: ignore
 
+  repair2:
+    needs: [claim, prepare, test]
+    if: always() && needs.test.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      ran: ${{ steps.rep.outputs.ran }}
+      edits_sha256: ${{ steps.rep.outputs.edits_sha256 }}
+    steps:
+      - name: Download edits artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits
+          path: ${{ runner.temp }}/flow
+
+      - name: Download test log artifact
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-log
+          path: ${{ runner.temp }}/flow/out
+
+      - name: Request repair
+        id: rep
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
+          TASK_ID: ${{ inputs.task_id }}
+          BS_WORKER_URL: ${{ vars.BS_WORKER_URL }}
+          ROUND: '2'
+        run: |
+          set -euo pipefail
+          if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
+            echo "Invalid task_id" >&2
+            exit 1
+          fi
+          if [ -z "${BS_WORKER_URL:-}" ]; then
+            echo "Missing BS_WORKER_URL" >&2
+            exit 1
+          fi
+          if [ ! -f "$FLOWDIR/out/summary.json" ] || ! jq -e '.verdict == "fail"' "$FLOWDIR/out/summary.json" >/dev/null 2>&1; then
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          OIDC_RESP=$(curl -fsSL \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            -H "Accept: application/json" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${BS_WORKER_URL}")
+          OIDC_TOKEN=$(printf '%s' "$OIDC_RESP" | jq -er '.value')
+          printf '::add-mask::%s\n' "$OIDC_TOKEN"
+
+          REPAIR_RESP=$(curl -fsSL --fail-with-body --max-time 180 \
+            -X POST \
+            -H "Authorization: Bearer $OIDC_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg task_id "$TASK_ID" --slurpfile prev_edits "$FLOWDIR/edits.json" --slurpfile summary "$FLOWDIR/out/summary.json" '{task_id: $task_id, prev_edits: $prev_edits[0], test_summary: {verdict: "fail", log_tail: $summary[0].log_tail}}')" \
+            "${BS_WORKER_URL}/coder/repair")
+
+          printf '%s' "$REPAIR_RESP" | jq -e '.edits' > "$FLOWDIR/edits_r2.json"
+          EDITS_SHA=$(printf '%s' "$REPAIR_RESP" | jq -er '.edits_sha256')
+          if ! [[ "$EDITS_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid edits_sha256" >&2
+            exit 1
+          fi
+          printf 'edits_sha256=%s\n' "$EDITS_SHA" >> "$GITHUB_OUTPUT"
+          printf 'ran=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Upload edits-r2 artifact
+        if: steps.rep.outputs.ran == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: edits-r2
+          path: ${{ runner.temp }}/flow/edits_r2.json
+
+  prepare2:
+    needs: [claim, repair2]
+    if: needs.repair2.outputs.ran == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      patch_sha256: ${{ steps.prep.outputs.patch_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download edits artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits-r2
+          path: ${{ runner.temp }}/flow
+
+      - name: Prepare patch
+        id: prep
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
+          TASK_ID: ${{ inputs.task_id }}
+          EDITS_SHA256: ${{ needs.repair2.outputs.edits_sha256 }}
+          BASE_SHA: ${{ needs.claim.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
+            echo "Invalid task_id" >&2
+            exit 1
+          fi
+          if ! [[ "$EDITS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid edits_sha256" >&2
+            exit 1
+          fi
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid base_sha" >&2
+            exit 1
+          fi
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs prepare \
+            --repo . \
+            --edits "$FLOWDIR/edits_r2.json" \
+            --edits-sha256 "$EDITS_SHA256" \
+            --task-id "$TASK_ID" \
+            --base-sha "$BASE_SHA" \
+            --out "$FLOWDIR/out"
+          PATCH_SHA=$(tr -d '[:space:]' < "$FLOWDIR/out/patch_sha256.txt")
+          printf 'patch_sha256=%s\n' "$PATCH_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload patch artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: patch-r2
+          path: |
+            ${{ runner.temp }}/flow/out/diff.patch
+            ${{ runner.temp }}/flow/out/patch_sha256.txt
+
+  test2:
+    name: test-r2
+    needs: [prepare2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download patch artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: patch-r2
+          path: ${{ runner.temp }}/flow/out
+
+      - name: Build sandbox image
+        run: |
+          set -euo pipefail
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+
+      - name: Record runtime provenance
+        env:
+          SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
+        run: |
+          set -euo pipefail
+          GIT_V=$(docker run --rm --network none --entrypoint sh "$SANDBOX_IMAGE" -c 'git --version' 2>/dev/null || true)
+          NODE_V=$(docker run --rm --network none --entrypoint sh "$SANDBOX_IMAGE" -c 'node --version' 2>/dev/null || true)
+          echo "::notice title=PROVENANCE::image=${SANDBOX_IMAGE:-unknown} git=${GIT_V:-unknown} node=${NODE_V:-unknown}"
+
+      - name: Run untrusted tests in sandbox
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
+          TASK_ID: ${{ inputs.task_id }}
+          PATCH_SHA256: ${{ needs.prepare2.outputs.patch_sha256 }}
+          SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
+            echo "Invalid task_id" >&2
+            exit 1
+          fi
+          if ! [[ "$PATCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid patch_sha256" >&2
+            exit 1
+          fi
+          if ! [[ "$SANDBOX_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid SANDBOX_IMAGE id" >&2
+            exit 1
+          fi
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs test \
+            --repo . \
+            --patch "$FLOWDIR/out/diff.patch" \
+            --patch-sha256 "$PATCH_SHA256" \
+            --backend docker \
+            --image "$SANDBOX_IMAGE" \
+            --out "$FLOWDIR/out"
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-log-r2
+          path: |
+            ${{ runner.temp }}/flow/out/test.log
+            ${{ runner.temp }}/flow/out/summary.json
+          if-no-files-found: ignore
+
+  repair3:
+    needs: [claim, repair2, prepare2, test2]
+    if: always() && needs.repair2.outputs.ran == 'true' && needs.test2.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      ran: ${{ steps.rep.outputs.ran }}
+      edits_sha256: ${{ steps.rep.outputs.edits_sha256 }}
+    steps:
+      - name: Download edits artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits-r2
+          path: ${{ runner.temp }}/flow
+
+      - name: Download test log artifact
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-log-r2
+          path: ${{ runner.temp }}/flow/out
+
+      - name: Request repair
+        id: rep
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
+          TASK_ID: ${{ inputs.task_id }}
+          BS_WORKER_URL: ${{ vars.BS_WORKER_URL }}
+          ROUND: '3'
+        run: |
+          set -euo pipefail
+          if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
+            echo "Invalid task_id" >&2
+            exit 1
+          fi
+          if [ -z "${BS_WORKER_URL:-}" ]; then
+            echo "Missing BS_WORKER_URL" >&2
+            exit 1
+          fi
+          if [ ! -f "$FLOWDIR/out/summary.json" ] || ! jq -e '.verdict == "fail"' "$FLOWDIR/out/summary.json" >/dev/null 2>&1; then
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          OIDC_RESP=$(curl -fsSL \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            -H "Accept: application/json" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${BS_WORKER_URL}")
+          OIDC_TOKEN=$(printf '%s' "$OIDC_RESP" | jq -er '.value')
+          printf '::add-mask::%s\n' "$OIDC_TOKEN"
+
+          REPAIR_RESP=$(curl -fsSL --fail-with-body --max-time 180 \
+            -X POST \
+            -H "Authorization: Bearer $OIDC_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg task_id "$TASK_ID" --slurpfile prev_edits "$FLOWDIR/edits_r2.json" --slurpfile summary "$FLOWDIR/out/summary.json" '{task_id: $task_id, prev_edits: $prev_edits[0], test_summary: {verdict: "fail", log_tail: $summary[0].log_tail}}')" \
+            "${BS_WORKER_URL}/coder/repair")
+
+          printf '%s' "$REPAIR_RESP" | jq -e '.edits' > "$FLOWDIR/edits_r3.json"
+          EDITS_SHA=$(printf '%s' "$REPAIR_RESP" | jq -er '.edits_sha256')
+          if ! [[ "$EDITS_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid edits_sha256" >&2
+            exit 1
+          fi
+          printf 'edits_sha256=%s\n' "$EDITS_SHA" >> "$GITHUB_OUTPUT"
+          printf 'ran=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Upload edits-r3 artifact
+        if: steps.rep.outputs.ran == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: edits-r3
+          path: ${{ runner.temp }}/flow/edits_r3.json
+
+  prepare3:
+    needs: [claim, repair3]
+    if: needs.repair3.outputs.ran == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      patch_sha256: ${{ steps.prep.outputs.patch_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download edits artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits-r3
+          path: ${{ runner.temp }}/flow
+
+      - name: Prepare patch
+        id: prep
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
+          TASK_ID: ${{ inputs.task_id }}
+          EDITS_SHA256: ${{ needs.repair3.outputs.edits_sha256 }}
+          BASE_SHA: ${{ needs.claim.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
+            echo "Invalid task_id" >&2
+            exit 1
+          fi
+          if ! [[ "$EDITS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid edits_sha256" >&2
+            exit 1
+          fi
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid base_sha" >&2
+            exit 1
+          fi
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs prepare \
+            --repo . \
+            --edits "$FLOWDIR/edits_r3.json" \
+            --edits-sha256 "$EDITS_SHA256" \
+            --task-id "$TASK_ID" \
+            --base-sha "$BASE_SHA" \
+            --out "$FLOWDIR/out"
+          PATCH_SHA=$(tr -d '[:space:]' < "$FLOWDIR/out/patch_sha256.txt")
+          printf 'patch_sha256=%s\n' "$PATCH_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload patch artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: patch-r3
+          path: |
+            ${{ runner.temp }}/flow/out/diff.patch
+            ${{ runner.temp }}/flow/out/patch_sha256.txt
+
+  test3:
+    name: test-r3
+    needs: [prepare3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: {}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download patch artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: patch-r3
+          path: ${{ runner.temp }}/flow/out
+
+      - name: Build sandbox image
+        run: |
+          set -euo pipefail
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+
+      - name: Record runtime provenance
+        env:
+          SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
+        run: |
+          set -euo pipefail
+          GIT_V=$(docker run --rm --network none --entrypoint sh "$SANDBOX_IMAGE" -c 'git --version' 2>/dev/null || true)
+          NODE_V=$(docker run --rm --network none --entrypoint sh "$SANDBOX_IMAGE" -c 'node --version' 2>/dev/null || true)
+          echo "::notice title=PROVENANCE::image=${SANDBOX_IMAGE:-unknown} git=${GIT_V:-unknown} node=${NODE_V:-unknown}"
+
+      - name: Run untrusted tests in sandbox
+        env:
+          FLOWDIR: ${{ runner.temp }}/flow
+          TASK_ID: ${{ inputs.task_id }}
+          PATCH_SHA256: ${{ needs.prepare3.outputs.patch_sha256 }}
+          SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
+            echo "Invalid task_id" >&2
+            exit 1
+          fi
+          if ! [[ "$PATCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid patch_sha256" >&2
+            exit 1
+          fi
+          if ! [[ "$SANDBOX_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid SANDBOX_IMAGE id" >&2
+            exit 1
+          fi
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs test \
+            --repo . \
+            --patch "$FLOWDIR/out/diff.patch" \
+            --patch-sha256 "$PATCH_SHA256" \
+            --backend docker \
+            --image "$SANDBOX_IMAGE" \
+            --out "$FLOWDIR/out"
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-log-r3
+          path: |
+            ${{ runner.temp }}/flow/out/test.log
+            ${{ runner.temp }}/flow/out/summary.json
+          if-no-files-found: ignore
+
   publish:
     needs:
       - claim
       - prepare
       - test
+      - repair2
+      - prepare2
+      - test2
+      - repair3
+      - prepare3
+      - test3
     if: always() && needs.claim.result == 'success' && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -230,6 +652,34 @@ jobs:
           name: test-log
           path: ${{ runner.temp }}/flow/out
 
+      - name: Download edits-r2 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits-r2
+          path: ${{ runner.temp }}/flow/r2
+
+      - name: Download test log-r2 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-log-r2
+          path: ${{ runner.temp }}/flow/r2/out
+
+      - name: Download edits-r3 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: edits-r3
+          path: ${{ runner.temp }}/flow/r3
+
+      - name: Download test log-r3 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: test-log-r3
+          path: ${{ runner.temp }}/flow/r3/out
+
       - name: Publish result and report to worker
         env:
           FLOWDIR: ${{ runner.temp }}/flow
@@ -242,18 +692,16 @@ jobs:
           REPO: ${{ github.repository }}
           BS_WORKER_URL: ${{ vars.BS_WORKER_URL }}
           GH_TOKEN: ${{ github.token }}
+          R2_RAN: ${{ needs.repair2.outputs.ran }}
+          R3_RAN: ${{ needs.repair3.outputs.ran }}
+          R2_EDITS_SHA256: ${{ needs.repair2.outputs.edits_sha256 }}
+          R3_EDITS_SHA256: ${{ needs.repair3.outputs.edits_sha256 }}
+          R2_PATCH_SHA256: ${{ needs.prepare2.outputs.patch_sha256 }}
+          R3_PATCH_SHA256: ${{ needs.prepare3.outputs.patch_sha256 }}
         run: |
           set -euo pipefail
           if ! [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,80}$ ]]; then
             echo "Invalid task_id" >&2
-            exit 1
-          fi
-          if ! [[ "$EDITS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Invalid edits_sha256" >&2
-            exit 1
-          fi
-          if ! [[ "$PATCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "Invalid patch_sha256" >&2
             exit 1
           fi
           if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -277,16 +725,51 @@ jobs:
             exit 1
           fi
 
+          ROUND=1
+          EDITS_FILE="$FLOWDIR/edits.json"
+          TEST_LOG_DIR="$FLOWDIR/out"
+          TEST_JOB_NAME=test
+
+          if [ "$R2_RAN" = "true" ]; then
+            ROUND=2
+            EDITS_FILE="$FLOWDIR/r2/edits_r2.json"
+            TEST_LOG_DIR="$FLOWDIR/r2/out"
+            TEST_JOB_NAME=test-r2
+            EDITS_SHA256="$R2_EDITS_SHA256"
+            PATCH_SHA256="$R2_PATCH_SHA256"
+          fi
+
+          if [ "$R2_RAN" = "true" ] && [ "$R3_RAN" = "true" ]; then
+            ROUND=3
+            EDITS_FILE="$FLOWDIR/r3/edits_r3.json"
+            TEST_LOG_DIR="$FLOWDIR/r3/out"
+            TEST_JOB_NAME=test-r3
+            EDITS_SHA256="$R3_EDITS_SHA256"
+            PATCH_SHA256="$R3_PATCH_SHA256"
+          fi
+
+          if ! [[ "$EDITS_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid edits_sha256" >&2
+            exit 1
+          fi
+          if ! [[ "$PATCH_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid patch_sha256" >&2
+            exit 1
+          fi
+
+          mkdir -p "$TEST_LOG_DIR"
           mkdir -p "$FLOWDIR/out"
+
+          export TEST_JOB_NAME
           if ! gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
-            --jq '[.jobs[] | select(.name=="test")][0] // {}' > "$FLOWDIR/out/test_job.json"; then
+            --jq '[.jobs[] | select(.name==env.TEST_JOB_NAME)][0] // {}' > "$FLOWDIR/out/test_job.json"; then
             printf '{}\n' > "$FLOWDIR/out/test_job.json"
           fi
-          touch "$FLOWDIR/out/test.log"
+          touch "$TEST_LOG_DIR/test.log"
 
           node .github/coder/coder_ci.mjs publish \
             --repo . \
-            --edits "$FLOWDIR/edits.json" \
+            --edits "$EDITS_FILE" \
             --edits-sha256 "$EDITS_SHA256" \
             --patch-sha256 "$PATCH_SHA256" \
             --base-sha "$BASE_SHA" \
@@ -295,7 +778,8 @@ jobs:
             --run-id "$RUN_ID" \
             --run-attempt "$RUN_ATTEMPT" \
             --test-job-json "$FLOWDIR/out/test_job.json" \
-            --test-log "$FLOWDIR/out/test.log" \
+            --test-log "$TEST_LOG_DIR/test.log" \
+            --test-job-name "$TEST_JOB_NAME" \
             --out "$FLOWDIR/out"
 
           OIDC_RESP=$(curl -fsSL \
