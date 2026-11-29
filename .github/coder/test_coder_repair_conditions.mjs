@@ -1,30 +1,42 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
-test('verify workflow repair conditions', () => {
-  const workflowPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'workflows', 'blind-sniper-coder.yml');
-  const raw = execFileSync('python3', ['-c', 'import sys,yaml,json;print(json.dumps(yaml.safe_load(open(sys.argv[1]))))', workflowPath], { encoding: 'utf8' });
-  const workflow = JSON.parse(raw);
-  const jobs = workflow.jobs;
+const workflowPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'workflows', 'blind-sniper-coder.yml');
+const workflow = JSON.parse(
+  execFileSync('python3', ['-c', 'import sys,yaml,json;print(json.dumps(yaml.safe_load(open(sys.argv[1]))))', workflowPath], { encoding: 'utf8' })
+);
 
-  const prep2If = jobs.prepare2.if;
-  assert.ok(prep2If.includes('always()'), 'prepare2 should have always()');
-  assert.ok(prep2If.includes("needs.repair2.result == 'success'"), 'prepare2 should check repair2 success');
-  assert.ok(prep2If.includes("needs.repair2.outputs.ran == 'true'"), 'prepare2 should check repair2 ran');
+const jobs = workflow.jobs || {};
 
-  const test2If = jobs.test2.if;
-  assert.ok(test2If.includes('always()'), 'test2 should have always()');
-  assert.ok(test2If.includes("needs.prepare2.result == 'success'"), 'test2 should check prepare2 success');
+test('prepare2 job conditions', () => {
+  assert.ok(jobs.prepare2, 'job prepare2 should exist');
+  const cond = jobs.prepare2.if || '';
+  assert.ok(cond.includes('always()'), 'should include always()');
+  assert.ok(cond.includes("needs.repair2.result == 'success'"), "should check needs.repair2.result == 'success'");
+  assert.ok(cond.includes("needs.repair2.outputs.ran == 'true'"), "should check needs.repair2.outputs.ran == 'true'");
+});
 
-  const prep3If = jobs.prepare3.if;
-  assert.ok(prep3If.includes('always()'), 'prepare3 should have always()');
-  assert.ok(prep3If.includes("needs.repair3.result == 'success'"), 'prepare3 should check repair3 success');
-  assert.ok(prep3If.includes("needs.repair3.outputs.ran == 'true'"), 'prepare3 should check repair3 ran');
+test('test2 job conditions', () => {
+  assert.ok(jobs.test2, 'job test2 should exist');
+  const cond = jobs.test2.if || '';
+  assert.ok(cond.includes('always()'), 'should include always()');
+  assert.ok(cond.includes("needs.prepare2.result == 'success'"), "should check needs.prepare2.result == 'success'");
+});
 
-  const test3If = jobs.test3.if;
-  assert.ok(test3If.includes('always()'), 'test3 should have always()');
-  assert.ok(test3If.includes("needs.prepare3.result == 'success'"), 'test3 should check prepare3 success');
+test('prepare3 job conditions', () => {
+  assert.ok(jobs.prepare3, 'job prepare3 should exist');
+  const cond = jobs.prepare3.if || '';
+  assert.ok(cond.includes('always()'), 'should include always()');
+  assert.ok(cond.includes("needs.repair3.result == 'success'"), "should check needs.repair3.result == 'success'");
+  assert.ok(cond.includes("needs.repair3.outputs.ran == 'true'"), "should check needs.repair3.outputs.ran == 'true'");
+});
+
+test('test3 job conditions', () => {
+  assert.ok(jobs.test3, 'job test3 should exist');
+  const cond = jobs.test3.if || '';
+  assert.ok(cond.includes('always()'), 'should include always()');
+  assert.ok(cond.includes("needs.prepare3.result == 'success'"), "should check needs.prepare3.result == 'success'");
 });
