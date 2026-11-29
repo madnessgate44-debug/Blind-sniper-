@@ -46,6 +46,7 @@ describe('makeCoderDeps', () => {
       'coderResult',
       'getTaskSpec',
       'readRepoFiles',
+      'getTrustedMainSha',
       'buildPrompt',
       'callModel',
       'validateEdits',
@@ -254,10 +255,10 @@ describe('makeCoderDeps', () => {
       const seenRequests = [];
       const fakeFetch = async (url, init) => {
         seenRequests.push({ url, headers: init.headers });
-        if (url.endsWith('/contents/tests/existing.js?ref=' + SAMPLE_SHA)) {
+        if (url.endsWith('/contents/tests/existing.js?ref=main')) {
           return jsonResponse('export const x = 1;', 200);
         }
-        if (url.endsWith('/contents/scripts/missing.sh?ref=' + SAMPLE_SHA)) {
+        if (url.endsWith('/contents/scripts/missing.sh?ref=main')) {
           return jsonResponse('Not Found', 404);
         }
         return jsonResponse('unexpected', 500);
@@ -275,7 +276,7 @@ describe('makeCoderDeps', () => {
       assert.equal(seenRequests.length, 2);
       assert.equal(
         seenRequests[0].url,
-        `https://api.github.com/repos/acme/widget/contents/tests/existing.js?ref=${SAMPLE_SHA}`
+        `https://api.github.com/repos/acme/widget/contents/tests/existing.js?ref=main`
       );
       assert.equal(seenRequests[0].headers.Authorization, `Bearer ${SECRET_PAT}`);
       assert.equal(seenRequests[0].headers.Accept, 'application/vnd.github.raw+json');
