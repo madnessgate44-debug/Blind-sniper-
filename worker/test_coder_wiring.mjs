@@ -273,6 +273,8 @@ describe('makeCoderDeps', () => {
         files: {
           'tests/existing.js': 'export const x = 1;',
         },
+        catalogText: '',
+        catalogOutcome: 'disabled',
       });
       assert.equal(seenRequests.length, 2);
       assert.equal(

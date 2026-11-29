@@ -1,5 +1,10 @@
 import { verifyGithubOidc } from './oidc.js';
 import { buildPrompt, callModel } from './coder_model.js';
+import { buildRepoCatalog } from './catalog_step.js';
+
+const SUBREQUEST_LIMIT = 50;
+const CATALOG_MAX_READS = 16;
+const CATALOG_RESERVE = 22;
 import { validateAndApplyEdits } from './edits.js';
 
 const JWKS_URL = 'https://token.actions.githubusercontent.com/.well-known/jwks';
@@ -185,7 +190,12 @@ function makeStubMethod(stub, methodName) {
 
 export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
   const clock = typeof nowMs === 'function' ? nowMs : () => Date.now();
-  const doFetch = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
+  const rawFetch = typeof fetchImpl === 'function' ? fetchImpl : (...args) => globalThis.fetch(...args);
+  let externalFetches = 0;
+  const doFetch = (...args) => {
+    externalFetches += 1;
+    return rawFetch(...args);
+  };
 
   const getJwks = async () => {
     const now = clock();
@@ -280,7 +290,29 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
       }
     }
 
-    return { ok: true, files };
+    let catalogText = '';
+    let catalogOutcome = 'disabled';
+    if (env && env.CATALOG_MODE === 'on') {
+      try {
+        const maxReads = Math.max(0, Math.min(CATALOG_MAX_READS, SUBREQUEST_LIMIT - externalFetches - 1 - CATALOG_RESERVE));
+        const cat = await buildRepoCatalog({
+          owner: env.GH_OWNER,
+          repo: env.GH_REPO,
+          sha: ref,
+          token: env.GH_READ_TOKEN,
+          fetchImpl: doFetch,
+          maxReads
+        });
+        catalogOutcome = cat && typeof cat.outcome === 'string' ? cat.outcome : 'invalid';
+        if ((catalogOutcome === 'loaded' || catalogOutcome === 'truncated') && typeof cat.text === 'string') {
+          catalogText = cat.text;
+        }
+      } catch {
+        catalogOutcome = 'invalid';
+        catalogText = '';
+      }
+    }
+    return { ok: true, files, catalogText, catalogOutcome };
   };
 
   const wrappedCallModel = async (prompt) => {
