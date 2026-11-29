@@ -12,7 +12,7 @@ export function makePlanProvider(env, fetchImpl = globalThis.fetch) {
       return { ok: false, error: 'planner_unavailable' };
     }
 
-    const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/${sha}?recursive=1`;
+    const url = `https://api.github.com/repos/${owner}/${repo}/git/trees/main?recursive=1`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
 

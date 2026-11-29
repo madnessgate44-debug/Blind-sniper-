@@ -41,7 +41,7 @@ test('tree success filters to allowed roots, drops other paths and non-blobs, co
     'scripts/build.js',
     'tests/foo.test.js'
   ]);
-  assert.equal(requestedUrl, 'https://api.github.com/repos/owner/repo/git/trees/0123456789abcdef0123456789abcdef01234567?recursive=1');
+  assert.equal(requestedUrl, 'https://api.github.com/repos/owner/repo/git/trees/main?recursive=1');
   assert.equal(requestedHeaders['Authorization'], 'Bearer secret_token');
   assert.equal(requestedHeaders['Accept'], 'application/vnd.github+json');
   assert.equal(requestedHeaders['User-Agent'], 'bs-planner');

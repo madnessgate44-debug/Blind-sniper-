@@ -136,7 +136,7 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     }
   };
 
-  const readRepoFiles = async (paths) => {
+  const readRepoFiles = async (paths, ref) => {
     if (!Array.isArray(paths) || paths.length < 1 || paths.length > MAX_PATHS) {
       return { ok: false, error: 'bad_path' };
     }
@@ -148,12 +148,15 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     if (!hasValidRepoEnv(env)) {
       return { ok: false, error: 'misconfigured' };
     }
+    if (!/^[0-9a-f]{40}$/.test(String(ref))) {
+      return { ok: false, error: 'bad_ref' };
+    }
 
     const files = {};
     const encoder = new TextEncoder();
 
     for (const path of paths) {
-      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=${env.CODER_WORKFLOW_SHA}`;
+      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=${ref}`;
       try {
         const res = await doFetch(url, {
           headers: {
@@ -198,6 +201,36 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     }
   };
 
+  const getTrustedMainSha = async () => {
+    if (!hasValidRepoEnv(env)) return null;
+    const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/git/ref/heads/main`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await doFetch(url, {
+        headers: {
+          Authorization: `Bearer ${env.GH_READ_TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'blind-sniper-coder'
+        },
+        signal: controller.signal
+      });
+      if (!res || res.status !== 200) return null;
+      const payload = await res.json();
+      if (payload && payload.ref === 'refs/heads/main' && payload.object && typeof payload.object.sha === 'string' && /^[0-9a-f]{40}$/.test(payload.object.sha)) {
+        return payload.object.sha;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const getClaimSha = async (task_id) => { try { if (!stub || typeof stub.coderGetClaim !== 'function') return null; const claim = await stub.coderGetClaim(task_id); const sha = claim && claim.workflow_sha; return typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) ? sha : null; } catch { return null; } };
+
   const sha256Hex = async (text) => {
     const encoded = new TextEncoder().encode(String(text));
     const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
@@ -221,6 +254,8 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     coderReleaseRepair: makeStubMethod(stub, 'coderReleaseRepair'),
     getTaskSpec: makeStubMethod(stub, 'getTaskSpec'),
     readRepoFiles,
+    getTrustedMainSha,
+    getClaimSha,
     buildPrompt: (input) => buildPrompt(input),
     callModel: wrappedCallModel,
     validateEdits: (edits, files) =>

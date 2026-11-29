@@ -300,13 +300,14 @@ function baseRouteDeps(overrides = {}) {
       ok: true,
       claims: { run_id: '777', job_workflow_sha: WORKFLOW_SHA, actor: 'o' },
     }),
-    coderClaim: async () => ({ ok: true }),
+    coderClaim: async () => ({ ok: true, claim: { workflow_sha: '0123456789abcdef0123456789abcdef01234567' } }),
     getTaskSpec: async () => ({
       ok: true,
       title: 'Title',
       spec: 'Spec',
       paths: ['src/app.js'],
     }),
+    getClaimSha: async () => '0123456789abcdef0123456789abcdef01234567',
     readRepoFiles: async () => ({
       ok: true,
       files: { 'src/app.js': 'const x = 1;\n' },

@@ -46,6 +46,8 @@ describe('makeCoderDeps', () => {
       'coderResult',
       'getTaskSpec',
       'readRepoFiles',
+      'getTrustedMainSha',
+      'getClaimSha',
       'buildPrompt',
       'callModel',
       'validateEdits',
@@ -264,7 +266,7 @@ describe('makeCoderDeps', () => {
       };
 
       const deps = makeCoderDeps({ env: makeEnv(), stub: {}, fetchImpl: fakeFetch });
-      const res = await deps.readRepoFiles(['tests/existing.js', 'scripts/missing.sh']);
+      const res = await deps.readRepoFiles(['tests/existing.js', 'scripts/missing.sh'], SAMPLE_SHA);
 
       assert.deepEqual(res, {
         ok: true,
@@ -289,7 +291,7 @@ describe('makeCoderDeps', () => {
         stub: {},
         fetchImpl: async () => jsonResponse('server error', 500),
       });
-      const errRes = await errDeps.readRepoFiles(['docs/readme.md']);
+      const errRes = await errDeps.readRepoFiles(['docs/readme.md'], SAMPLE_SHA);
       assert.deepEqual(errRes, { ok: false, error: 'repo_read_failed' });
       assert.ok(!JSON.stringify(errRes).includes(SECRET_PAT));
 
@@ -299,7 +301,7 @@ describe('makeCoderDeps', () => {
         stub: {},
         fetchImpl: async () => jsonResponse(bigContent, 200),
       });
-      const bigRes = await bigDeps.readRepoFiles(['docs/huge.md']);
+      const bigRes = await bigDeps.readRepoFiles(['docs/huge.md'], SAMPLE_SHA);
       assert.deepEqual(bigRes, { ok: false, error: 'file_too_large' });
       assert.ok(!JSON.stringify(bigRes).includes(SECRET_PAT));
     });

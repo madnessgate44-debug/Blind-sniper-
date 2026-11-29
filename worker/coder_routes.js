@@ -272,7 +272,7 @@ export async function handleCoderRequest(request, env, deps) {
       const claimRes = await safeDeps.coderClaim({
         task_id,
         claims,
-        expectedWorkflowSha: safeEnv.CODER_WORKFLOW_SHA,
+        expectedWorkflowSha: typeof safeDeps.getTrustedMainSha === 'function' ? await safeDeps.getTrustedMainSha() : safeEnv.CODER_WORKFLOW_SHA,
         now: nowIso,
         day: dayUtc,
         maxPerDay,
@@ -311,7 +311,11 @@ export async function handleCoderRequest(request, env, deps) {
         return jsonResponse(422, { ok: false, error: 'bad_paths' });
       }
 
-      const filesRes = await safeDeps.readRepoFiles(paths);
+      const claimedSha = claimRes.claim && claimRes.claim.workflow_sha;
+      if (typeof claimedSha !== 'string' || !/^[0-9a-f]{40}$/.test(claimedSha)) {
+        return jsonResponse(500, { ok: false, error: 'claim_sha_unavailable' });
+      }
+      const filesRes = await safeDeps.readRepoFiles(paths, claimedSha);
       if (!filesRes || !filesRes.ok || !isPlainObject(filesRes.files)) {
         const code = filesRes && typeof filesRes.error === 'string' ? filesRes.error : 'files_error';
         return jsonResponse(502, { ok: false, error: `model_${code}` });
@@ -496,7 +500,11 @@ export async function handleCoderRequest(request, env, deps) {
         if (!Array.isArray(paths) || paths.length === 0 || paths.length > 8) {
           return await fail(422, { ok: false, error: 'bad_paths' });
         }
-        const filesRes = await safeDeps.readRepoFiles(paths);
+        const claimedSha = typeof safeDeps.getClaimSha === 'function' ? await safeDeps.getClaimSha(task_id) : null;
+        if (typeof claimedSha !== 'string' || !/^[0-9a-f]{40}$/.test(claimedSha)) {
+          return await fail(500, { ok: false, error: 'claim_sha_unavailable' });
+        }
+        const filesRes = await safeDeps.readRepoFiles(paths, claimedSha);
         if (!filesRes || !filesRes.ok || !isPlainObject(filesRes.files)) {
           const code = filesRes && typeof filesRes.error === 'string' ? filesRes.error : 'files_error';
           return await fail(502, { ok: false, error: `model_${code}` });

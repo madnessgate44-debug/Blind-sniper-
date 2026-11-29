@@ -66,6 +66,7 @@ function makeDeps(overrides = {}) {
       spec: 'Replace foo with bar',
       paths: ['docs/a.md'],
     }),
+    getClaimSha: async () => '0123456789abcdef0123456789abcdef01234567',
     readRepoFiles: async () => ({
       ok: true,
       files: { 'docs/a.md': 'hello foo' },
@@ -515,6 +516,7 @@ test('integration test with real CoderState and DatabaseSync', async () => {
       spec: 'spec',
       paths: ['docs/a.md'],
     }),
+    getClaimSha: async () => '0123456789abcdef0123456789abcdef01234567',
     readRepoFiles: async () => ({ ok: true, files: { 'docs/a.md': 'content' } }),
     buildPrompt: () => ({ ok: true, prompt: 'p' }),
     callModel: async () => {

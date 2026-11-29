@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/coder/**'
+      - 'worker/**'
       - '.github/workflows/blind-sniper-coder-flow-proof.yml'
 
 permissions: {}
@@ -102,6 +103,7 @@ jobs:
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           node --test .github/coder/test_*.mjs
+          node --test worker/test_*.mjs
 
       - name: Run harness selftests
         working-directory: .github/coder/harness
@@ -251,4 +253,3 @@ jobs:
         with:
           name: flow-result
           path: ${{ runner.temp }}/flow/out/result.json
-
