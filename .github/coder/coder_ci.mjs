@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { applyEditsInTree, buildArtifacts, checkPatchPaths } from './coder_runner.js';
 import { runSandboxed, enumerateBaseline } from './coder_sandbox.js';
+import { buildTestSummary, readTestSummary, redactSecrets } from './test_summary.js';
 
 const TASK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -376,13 +377,21 @@ async function handleTest(args) {
     timeoutMs: SANDBOX_TIMEOUT_MS,
   });
 
-  const sanitizedLog = sandboxRes && typeof sandboxRes.log === 'string' ? sandboxRes.log : '';
+  const sanitizedLog = redactSecrets(sandboxRes && typeof sandboxRes.log === 'string' ? sandboxRes.log : '');
   const verdict = sandboxRes && typeof sandboxRes.verdict === 'string' ? sandboxRes.verdict : 'infra_error';
 
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'test.log'), sanitizedLog, 'utf8');
   fs.writeFileSync(path.join(outDir, 'test_verdict.txt'), `${verdict}\n`, 'utf8');
 
+  fs.writeFileSync(path.join(outDir, 'summary.json'),
+    JSON.stringify(buildTestSummary({
+      verdict,
+      exitCode: sandboxRes && sandboxRes.exit_code,
+      testsRan: sandboxRes && sandboxRes.tests_ran,
+      attested: Boolean(sandboxRes && sandboxRes.attested),
+      log: sanitizedLog,
+    }), null, 2) + '\n', 'utf8');
   const token = crypto.randomBytes(16).toString('hex');
   process.stdout.write(`::stop-commands::${token}\n`);
   if (sanitizedLog.length > 0) {
@@ -528,6 +537,7 @@ async function handlePublish(args) {
   const diffStat = statRaw.length > 2000 ? statRaw.slice(0, 2000) : statRaw;
 
   const testsExitCode = testOk ? 0 : 1;
+  const testSummary = readTestSummary(path.join(path.dirname(testLogFile), 'summary.json'));
   const branch = `bs/${taskId}`;
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -541,6 +551,7 @@ async function handlePublish(args) {
     patch_sha256: actualPatchSha,
   };
 
+  if (testSummary) { resultObj.test_summary = testSummary; }
   if (!testOk) {
     resultObj.rejection_reason = testEval.reason || 'unknown';
     process.stderr.write(`publish_rejected: ${resultObj.rejection_reason}\n`);
@@ -623,4 +634,3 @@ async function main() {
 main().catch((err) => {
   fail(1, err && err.message ? err.message : 'Unhandled error');
 });
-
