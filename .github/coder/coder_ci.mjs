@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { applyEditsInTree, buildArtifacts, checkPatchPaths } from './coder_runner.js';
 import { runSandboxed, enumerateBaseline } from './coder_sandbox.js';
 import { buildTestSummary, readTestSummary, redactSecrets } from './test_summary.js';
+import { buildPrBody } from './pr_body.mjs';
 
 const TASK_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -610,6 +611,11 @@ async function handlePublish(args) {
 
   fs.writeFileSync(path.join(outDir, 'result.json'), `${JSON.stringify(resultObj, null, 2)}\n`, 'utf8');
   fs.writeFileSync(path.join(outDir, 'published.txt'), 'yes\n', 'utf8');
+  const roundFromJob = jobNameFlag === 'test' ? 1 : jobNameFlag === 'test-r2' ? 2 : 3;
+  const prBody = buildPrBody({ taskId, branch, paths: pathCheck.paths, round: roundFromJob, diffStat: diffStat, testSummary: testSummary, editsSha256: actualEditsSha, patchSha256: actualPatchSha });
+  if (prBody.ok) {
+    fs.writeFileSync(path.join(outDir, 'pr_body.md'), prBody.body + '\n', 'utf8');
+  }
   process.exit(0);
 }
 
