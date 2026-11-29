@@ -272,7 +272,7 @@ export async function handleCoderRequest(request, env, deps) {
       const claimRes = await safeDeps.coderClaim({
         task_id,
         claims,
-        expectedWorkflowSha: safeEnv.CODER_WORKFLOW_SHA,
+        expectedWorkflowSha: typeof safeDeps.getTrustedMainSha === 'function' ? await safeDeps.getTrustedMainSha() : safeEnv.CODER_WORKFLOW_SHA,
         now: nowIso,
         day: dayUtc,
         maxPerDay,
