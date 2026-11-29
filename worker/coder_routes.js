@@ -311,7 +311,7 @@ export async function handleCoderRequest(request, env, deps) {
         return jsonResponse(422, { ok: false, error: 'bad_paths' });
       }
 
-      const filesRes = await safeDeps.readRepoFiles(paths);
+      const filesRes = await safeDeps.readRepoFiles(paths, claimRes.claim && claimRes.claim.workflow_sha);
       if (!filesRes || !filesRes.ok || !isPlainObject(filesRes.files)) {
         const code = filesRes && typeof filesRes.error === 'string' ? filesRes.error : 'files_error';
         return jsonResponse(502, { ok: false, error: `model_${code}` });
