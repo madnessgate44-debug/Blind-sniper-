@@ -10,9 +10,6 @@ on:
 
 permissions: {}
 
-env:
-  SANDBOX_IMAGE: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-
 concurrency:
   group: blind-sniper-coder-${{ inputs.task_id }}
   cancel-in-progress: false
@@ -89,10 +86,12 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: edits
+          path: ${{ runner.temp }}/flow
 
       - name: Prepare patch
         id: prep
         env:
+          FLOWDIR: ${{ runner.temp }}/flow
           TASK_ID: ${{ inputs.task_id }}
           EDITS_SHA256: ${{ needs.claim.outputs.edits_sha256 }}
           BASE_SHA: ${{ github.sha }}
@@ -110,15 +109,15 @@ jobs:
             echo "Invalid base_sha" >&2
             exit 1
           fi
-          mkdir -p out
+          mkdir -p "$FLOWDIR/out"
           node .github/coder/coder_ci.mjs prepare \
             --repo . \
-            --edits edits.json \
+            --edits "$FLOWDIR/edits.json" \
             --edits-sha256 "$EDITS_SHA256" \
             --task-id "$TASK_ID" \
             --base-sha "$BASE_SHA" \
-            --out out
-          PATCH_SHA=$(tr -d '[:space:]' < out/patch_sha256.txt)
+            --out "$FLOWDIR/out"
+          PATCH_SHA=$(tr -d '[:space:]' < "$FLOWDIR/out/patch_sha256.txt")
           printf 'patch_sha256=%s\n' "$PATCH_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload patch artifact
@@ -126,14 +125,14 @@ jobs:
         with:
           name: patch
           path: |
-            out/diff.patch
-            out/patch_sha256.txt
+            ${{ runner.temp }}/flow/out/diff.patch
+            ${{ runner.temp }}/flow/out/patch_sha256.txt
 
   test:
     name: test
     needs: prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions: {}
     steps:
       - name: Checkout repository
@@ -145,21 +144,26 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: patch
-          path: out
+          path: ${{ runner.temp }}/flow/out
 
-      - name: Pull sandbox image
+      - name: Build sandbox image
+        run: |
+          set -euo pipefail
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+
+      - name: Record runtime provenance
         env:
           SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
         run: |
           set -euo pipefail
-          if ! [[ "$SANDBOX_IMAGE" =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
-            echo "Invalid SANDBOX_IMAGE digest" >&2
-            exit 1
-          fi
-          docker pull "$SANDBOX_IMAGE"
+          GIT_V=$(docker run --rm --network none --entrypoint sh "$SANDBOX_IMAGE" -c 'git --version' 2>/dev/null || true)
+          NODE_V=$(docker run --rm --network none --entrypoint sh "$SANDBOX_IMAGE" -c 'node --version' 2>/dev/null || true)
+          echo "::notice title=PROVENANCE::image=${SANDBOX_IMAGE:-unknown} git=${GIT_V:-unknown} node=${NODE_V:-unknown}"
 
       - name: Run untrusted tests in sandbox
         env:
+          FLOWDIR: ${{ runner.temp }}/flow
           TASK_ID: ${{ inputs.task_id }}
           PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
           SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
@@ -173,25 +177,25 @@ jobs:
             echo "Invalid patch_sha256" >&2
             exit 1
           fi
-          if ! [[ "$SANDBOX_IMAGE" =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
-            echo "Invalid SANDBOX_IMAGE digest" >&2
+          if ! [[ "$SANDBOX_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid SANDBOX_IMAGE id" >&2
             exit 1
           fi
-          mkdir -p out
+          mkdir -p "$FLOWDIR/out"
           node .github/coder/coder_ci.mjs test \
             --repo . \
-            --patch out/diff.patch \
+            --patch "$FLOWDIR/out/diff.patch" \
             --patch-sha256 "$PATCH_SHA256" \
             --backend docker \
             --image "$SANDBOX_IMAGE" \
-            --out out
+            --out "$FLOWDIR/out"
 
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-log
-          path: out/test.log
+          path: ${{ runner.temp }}/flow/out/test.log
           if-no-files-found: ignore
 
   publish:
@@ -215,16 +219,18 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: edits
+          path: ${{ runner.temp }}/flow
 
       - name: Download test log artifact
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-log
-          path: out
+          path: ${{ runner.temp }}/flow/out
 
       - name: Publish result and report to worker
         env:
+          FLOWDIR: ${{ runner.temp }}/flow
           TASK_ID: ${{ inputs.task_id }}
           EDITS_SHA256: ${{ needs.claim.outputs.edits_sha256 }}
           PATCH_SHA256: ${{ needs.prepare.outputs.patch_sha256 }}
@@ -232,7 +238,6 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           REPO: ${{ github.repository }}
-          SANDBOX_IMAGE: ${{ env.SANDBOX_IMAGE }}
           BS_WORKER_URL: ${{ vars.BS_WORKER_URL }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -265,34 +270,31 @@ jobs:
             echo "Invalid repository" >&2
             exit 1
           fi
-          if ! [[ "$SANDBOX_IMAGE" =~ ^[^[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
-            echo "Invalid SANDBOX_IMAGE digest" >&2
-            exit 1
-          fi
           if [ -z "${BS_WORKER_URL:-}" ]; then
             echo "Missing BS_WORKER_URL" >&2
             exit 1
           fi
 
-          mkdir -p out
+          mkdir -p "$FLOWDIR/out"
           if ! gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
-            --jq '[.jobs[] | select(.name=="test")][0] // {}' > out/test_job.json; then
-            printf '{}\n' > out/test_job.json
+            --jq '[.jobs[] | select(.name=="test")][0] // {}' > "$FLOWDIR/out/test_job.json"; then
+            printf '{}\n' > "$FLOWDIR/out/test_job.json"
           fi
-          touch out/test.log
+          touch "$FLOWDIR/out/test.log"
 
           node .github/coder/coder_ci.mjs publish \
             --repo . \
-            --edits edits.json \
+            --edits "$FLOWDIR/edits.json" \
             --edits-sha256 "$EDITS_SHA256" \
             --patch-sha256 "$PATCH_SHA256" \
             --base-sha "$BASE_SHA" \
+            --source-head-sha "$BASE_SHA" \
             --task-id "$TASK_ID" \
             --run-id "$RUN_ID" \
             --run-attempt "$RUN_ATTEMPT" \
-            --test-job-json out/test_job.json \
-            --test-log out/test.log \
-            --out out
+            --test-job-json "$FLOWDIR/out/test_job.json" \
+            --test-log "$FLOWDIR/out/test.log" \
+            --out "$FLOWDIR/out"
 
           OIDC_RESP=$(curl -fsSL \
             -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
@@ -308,7 +310,7 @@ jobs:
             log_sha256: .log_sha256,
             edits_sha256: .edits_sha256,
             patch_sha256: .patch_sha256
-          }' out/result.json)
+          }' "$FLOWDIR/out/result.json")
 
           curl -fsSL --fail-with-body --max-time 120 \
             -X POST \
@@ -321,5 +323,5 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: result
-          path: out/result.json
+          path: ${{ runner.temp }}/flow/out/result.json
 
