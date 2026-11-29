@@ -78,7 +78,7 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, m
 
   let res;
   try {
-    res = await fetchImpl(treeUrl, { headers, redirect: 'error' });
+    res = await fetchImpl(treeUrl, { headers, redirect: 'manual' });
   } catch {
     return { ok: false, error: 'tree_unavailable' };
   }
@@ -256,7 +256,7 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, m
 
       let resContent;
       try {
-        resContent = await fetchImpl(contentsUrl, { headers: contentHeaders, redirect: 'error' });
+        resContent = await fetchImpl(contentsUrl, { headers: contentHeaders, redirect: 'manual' });
       } catch {
         statsData.failed++;
         throw new Error('read_failed');
