@@ -326,6 +326,7 @@ export async function handleCoderRequest(request, env, deps) {
         title: specRes.title,
         spec: specRes.spec,
         files,
+        catalog: filesRes.catalogText,
         newPaths: paths.filter((p) => !Object.prototype.hasOwnProperty.call(files, p)),
       });
       if (!promptRes || !promptRes.ok || typeof promptRes.prompt !== 'string') {
@@ -374,6 +375,7 @@ export async function handleCoderRequest(request, env, deps) {
           title: specRes.title,
           spec: specRes.spec,
           files,
+          catalog: filesRes.catalogText,
           newPaths: paths.filter((p) => !Object.prototype.hasOwnProperty.call(files, p)),
           feedback: (firstErr + ' ' + firstDetail).trim(),
         });
@@ -421,6 +423,7 @@ export async function handleCoderRequest(request, env, deps) {
           edits: finalModelRes.edits,
           summary: valRes.summary,
           edits_sha256,
+          catalog_outcome: filesRes.catalogOutcome,
         });
       }
 
@@ -429,6 +432,7 @@ export async function handleCoderRequest(request, env, deps) {
         task_id,
         edits: finalModelRes.edits,
         summary: valRes.summary,
+        catalog_outcome: filesRes.catalogOutcome,
       });
     }
 
@@ -514,6 +518,7 @@ export async function handleCoderRequest(request, env, deps) {
           title: specRes.title,
           spec: specRes.spec,
           files,
+          catalog: filesRes.catalogText,
           newPaths: paths.filter((p) => !Object.prototype.hasOwnProperty.call(files, p)),
           repair: {
             logTail: redactSecrets(parsedBody.test_summary.log_tail).slice(0, 3000),
@@ -586,6 +591,7 @@ export async function handleCoderRequest(request, env, deps) {
           edits: modelRes.edits,
           summary: valRes.summary,
           edits_sha256,
+          catalog_outcome: filesRes.catalogOutcome,
         });
       } catch {
         try {
