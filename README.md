@@ -1,42 +1,31 @@
-# Blind Sniper
+# Blind Sniper OS
 
-This repository is **Blind Sniper**: the owner's own coding agent, controlled from ChatGPT and GitHub.
+Autonomous operating system for ChatGPT (Codex) and Claude Code.
 
-- Operating home and rules: `chatgpt-home/` and `ENGINEERING_EXECUTION_OS.md`
-- Runtime and tools: `scripts/`, `tests/`, `docs/`, `.blind-sniper/`
-- Model-coder workflow and trusted CI runner: `.github/coder/` and `.github/workflows/blind-sniper-coder*.yml`
+**Repository:** `madnessgate44-debug/Blind-sniper-`
+**Status:** Active development. Production execution: NO-GO pending secret configuration.
 
-## Miss Noor static preview (also hosted here)
+## What this repository is
 
-The repository root also serves a static preview build of the Miss Noor app on GitHub Pages. It is a build output only, not the app source. The app source lives in the separate repository `madnessgate44-debug/Amina`. The preview files (`index.html`, `404.html`, `sw.js`, `manifest.webmanifest`, `icon*`, `assets/`, `.nojekyll`) and the live URL are unchanged and are not part of Blind Sniper's code.
+Blind Sniper is a standalone AI operating system controlled through conversational interfaces. It provides a unified control plane, task lifecycle, skill registry, agent hierarchy, and execution runtime that works with both ChatGPT (via Codex) and Claude Code.
 
-Live preview build of the Miss Noor app.
+## Entry points
 
-**Live site:** https://madnessgate44-debug.github.io/Blind-sniper-/
+- **ChatGPT / Codex:** Load `chatgpt-home/BLIND_SNIPER.md`
+- **Claude Code:** Load `claude-home/CLAUDE.md`
+- **Engineering rules:** `ENGINEERING_EXECUTION_OS.md`
 
-Miss Noor is an AI school companion for a Grade 5 learner (École Girard,
-Alexandria — French track, Egyptian curriculum). Navigation: HOME | FEED |
-LIBRARY | NOUR.
+## GitHub Pages
 
-### Repository history note
+This repository also hosts a static preview of the Miss Noor app at:
+https://madnessgate44-debug.github.io/Blind-sniper-/
 
-On 2026-10-25 the root of this repository was changed to host the Miss Noor preview (commit 55ee9bf). The earlier prototype is preserved in the git tag `archive/pre-miss-noor-2026-10-25`. Blind Sniper development continued in this same repository afterwards and is the repository's purpose.
+The preview files (index.html, assets/, sw.js, manifest.webmanifest, icons) are preserved and untouched. They are unrelated to the Blind Sniper OS.
 
-### How this build is produced
+## Secrets required for live execution
 
-From the `madnessgate44-debug/Amina` repository:
+Configure in GitHub Actions → Settings → Secrets:
+- `BLIND_SNIPER_LEDGER_TOKEN` — least-privilege token for the private continuity repository
+- `BLIND_SNIPER_MODEL_API_KEY` — model provider API key (Gemini Free tier or OpenAI-compatible)
 
-```bash
-npx vite build --base=/Blind-sniper-/
-# then copy dist/* to the root of this repository
-```
-
-### Limits of this static preview
-
-GitHub Pages serves static files only. The AI routes defined in Amina's
-`server.ts` (`/api/chat`, `/api/tutor-*`, `/api/stt`, `/api/tts`,
-`/api/check-homework`, `/api/reconstruct-day`) are not present here, so tutor
-chat and speech fall back to the app's built-in offline copy. Everything else is
-fully browsable: onboarding, HOME, FEED, LIBRARY, NOUR, save/revisit, My Books.
-
-Live model answers require the server target.
+Do not paste secret values into chat or commit them to this repository.
