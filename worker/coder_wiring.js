@@ -91,6 +91,10 @@ export function resolveModelConfig(env) {
     const hostname = parsedUrl.hostname;
     const allowedHost = MODEL_ALLOWED_HOST;
 
+    if (hostname.endsWith('.') || allowedHost.endsWith('.')) {
+      return { ok: false };
+    }
+
     if (hostname.toLowerCase() !== allowedHost.toLowerCase()) {
       return { ok: false };
     }
