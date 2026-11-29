@@ -208,4 +208,19 @@ test("body_compat_fs adapter tests", async (t) => {
     const codeSource = await fs.readFile(path.join(import.meta.dirname, "body_compat_fs.js"), "utf8");
     assert.equal(codeSource.includes("O_NOFOLLOW"), true);
   });
+
+  await test("9. short-read correctness and no single-shot read check", async () => {
+    const chunk = "0123456789abcdef";
+    const largeContent = chunk.repeat(62500); // exactly 1,000,000 bytes
+    await fs.writeFile(path.join(tmpDir, "large1m.txt"), largeContent);
+
+    const largeFs = await createRootFs(tmpDir);
+    const readBack = await largeFs.read("large1m.txt");
+    assert.notEqual(readBack, null);
+    assert.equal(readBack.length, 1000000);
+    assert.equal(readBack, largeContent);
+
+    const codeSource = await fs.readFile(path.join(import.meta.dirname, "body_compat_fs.js"), "utf8");
+    assert.equal(codeSource.includes("handle.read(buf, 0, maxFileBytes + 2"), false);
+  });
 });
