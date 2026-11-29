@@ -173,7 +173,6 @@ function setupTestScenario(scriptedReplies) {
 test('repair: maximum spec reads plus catalog plus exhausted loop plus fallback stay within 50 subrequests', async () => {
   let released = false;
   let bound = false;
-
   const script = [
     { tool: 'read', path: 'docs/notes.md' },
     { tool: 'read', path: 'docs/notes.md' },
@@ -229,17 +228,26 @@ test('repair: maximum spec reads plus catalog plus exhausted loop plus fallback 
   const llmRequests = fetchLog.filter((x) => x.url.includes('llm.example.com'));
   assert.equal(llmRequests.length, 5);
 
+  assert.equal(fetchLog.length, 35);
+
+  const treeFetches = fetchLog.filter((x) => x.url.includes('/git/trees/'));
+  assert.equal(treeFetches.length, 2);
+
+  const contentsFetches = fetchLog.filter((x) => x.url.includes('/contents/'));
+  assert.equal(contentsFetches.length, 28);
+
+  const skillFetches = fetchLog.filter((x) => x.url.includes('/contents/') && x.url.includes('.claude/skills'));
+  assert.equal(skillFetches.length, 16);
+
+  const notesFetches = fetchLog.filter((x) => x.url.includes('docs/notes.md'));
+  assert.equal(notesFetches.length, 4);
+
   const docFetches = fetchLog.filter((x) => x.url.includes('/contents/docs/'));
   assert.ok(docFetches.length >= 8);
 
-  const skillFetches = fetchLog.filter((x) => x.url.includes('/contents/') && x.url.includes('.claude/skills'));
-  assert.ok(skillFetches.length >= 10);
-
   assert.ok(fetchLog.length <= 50);
-  assert.ok(fetchLog.length >= 30);
-
   assert.equal(released, false);
   assert.equal(bound, true);
-
+  
   console.log('REPAIR_MAX_FETCH_COUNT', fetchLog.length);
 });
