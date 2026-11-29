@@ -1,6 +1,7 @@
-import { OAuthProvider, AuthorizationError, CimdFetchError } from '@cloudflare/workers-oauth-provider';
+import { OAuthProvider, AuthorizationError, CimdFetchError, insufficientScope } from '@cloudflare/workers-oauth-provider';
 import { TOOLS, callTool } from './tools_gh.js';
 import { TASK_TOOLS, callTaskTool } from './tools_task.js';
+import { taskToolScopeOk } from './scope_step_up.js';
 import { handleApprove } from './approve.js';
 import { handleCoderRequest } from './coder_routes.js';
 import { makeCoderDeps } from './coder_wiring.js';
@@ -146,6 +147,7 @@ const apiHandler = {
       if (TASK_TOOLS.some(t => t.name === toolName)) {
         const store = env.TASKS.get(env.TASKS.idFromName('main'));
         const tctx = {store, env, fetchImpl: fetch, scopes: scope, actor, now: () => new Date().toISOString(), randomHex: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2,'0')).join('')};
+        if (!taskToolScopeOk(toolName, scope)) { return insufficientScope(ctx.auth, ['mcp:read', 'mcp:task'], 'mcp:task scope required for this tool'); }
         const res = await callTaskTool(toolName, params?.arguments ?? {}, withPlanProvider(tctx));
         console.log(JSON.stringify({
           audit: true,
