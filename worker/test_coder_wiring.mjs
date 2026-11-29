@@ -50,6 +50,7 @@ describe('makeCoderDeps', () => {
       'getClaimSha',
       'buildPrompt',
       'callModel',
+      'callModelLoop',
       'validateEdits',
       'sha256Hex',
     ];
