@@ -82,6 +82,9 @@ test('3. invalid configs return model_config_invalid and fetch is never called',
     { ...baseEnv, MODEL_PROVIDER: 'openai-compatible', MODEL_BASE_URL: 'https://llm.example.com/v1', MODEL_ALLOWED_HOST: '', MODEL_API_KEY: 'k', MODEL_NAME: 'm' },
     { ...baseEnv, MODEL_PROVIDER: 'foo', MODEL_BASE_URL: 'https://llm.example.com/v1', MODEL_ALLOWED_HOST: 'llm.example.com', MODEL_API_KEY: 'k', MODEL_NAME: 'm' },
     { ...baseEnv, MODEL_PROVIDER: 'openai-compatible', MODEL_BASE_URL: 'https://sub.llm.example.com/v1', MODEL_ALLOWED_HOST: 'llm.example.com', MODEL_API_KEY: 'k', MODEL_NAME: 'm' },
+    { ...baseEnv, MODEL_PROVIDER: 'openai-compatible', MODEL_BASE_URL: 'https://llm.example.com./v1', MODEL_ALLOWED_HOST: 'llm.example.com.', MODEL_API_KEY: 'k', MODEL_NAME: 'm' },
+    { ...baseEnv, MODEL_PROVIDER: 'openai-compatible', MODEL_BASE_URL: 'https://llm.example.com./v1', MODEL_ALLOWED_HOST: 'llm.example.com', MODEL_API_KEY: 'k', MODEL_NAME: 'm' },
+    { ...baseEnv, MODEL_PROVIDER: 'openai-compatible', MODEL_BASE_URL: 'https://foo.internal./v1', MODEL_ALLOWED_HOST: 'foo.internal.', MODEL_API_KEY: 'k', MODEL_NAME: 'm' },
   ];
 
   for (const invalidEnv of invalidEnvs) {
@@ -148,6 +151,16 @@ test('5. resolveModelConfig returns expected objects', async () => {
     apiKey: 'secret',
     model: 'model-1',
   });
+
+  const caseEnv = {
+    MODEL_PROVIDER: 'openai-compatible',
+    MODEL_BASE_URL: 'https://LLM.Example.COM/v1',
+    MODEL_ALLOWED_HOST: 'llm.example.com',
+    MODEL_API_KEY: 'secret',
+    MODEL_NAME: 'model-1',
+  };
+  const caseResult = resolveModelConfig(caseEnv);
+  assert.strictEqual(caseResult.ok, true);
 });
 
 test('6. prompt injection content does not change request URL', async () => {
