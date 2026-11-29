@@ -148,12 +148,15 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     if (!hasValidRepoEnv(env)) {
       return { ok: false, error: 'misconfigured' };
     }
+    if (!/^[0-9a-f]{40}$/.test(String(ref))) {
+      return { ok: false, error: 'bad_ref' };
+    }
 
     const files = {};
     const encoder = new TextEncoder();
 
     for (const path of paths) {
-      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=${/^[0-9a-f]{40}$/.test(String(ref)) ? ref : 'main'}`;
+      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=${ref}`;
       try {
         const res = await doFetch(url, {
           headers: {
@@ -226,6 +229,8 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     }
   };
 
+  const getClaimSha = async (task_id) => { try { if (!stub || typeof stub.coderGetClaim !== 'function') return null; const claim = await stub.coderGetClaim(task_id); const sha = claim && claim.workflow_sha; return typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha) ? sha : null; } catch { return null; } };
+
   const sha256Hex = async (text) => {
     const encoded = new TextEncoder().encode(String(text));
     const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
@@ -250,6 +255,7 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     getTaskSpec: makeStubMethod(stub, 'getTaskSpec'),
     readRepoFiles,
     getTrustedMainSha,
+    getClaimSha,
     buildPrompt: (input) => buildPrompt(input),
     callModel: wrappedCallModel,
     validateEdits: (edits, files) =>
