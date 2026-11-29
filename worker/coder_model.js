@@ -187,6 +187,37 @@ function validateAndParsePayload(candidateText) {
   return { ok: true, edits: validatedEdits };
 }
 
+function validateAndParseTurn(candidateText) {
+  if (typeof candidateText !== 'string' || candidateText.trim() === '') {
+    return { ok: false, error: 'empty_response' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(candidateText);
+  } catch (err) {
+    return { ok: false, error: 'bad_json' };
+  }
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: 'bad_shape' };
+  }
+  const keys = Object.keys(parsed);
+  if (keys.length === 2 && keys.includes('tool') && keys.includes('path')) {
+    const { tool, path } = parsed;
+    if (typeof tool === 'string' && typeof path === 'string' && (tool === 'list' || tool === 'read')) {
+      return { ok: true, turn: { tool, path } };
+    }
+    return { ok: false, error: 'bad_shape' };
+  }
+  if (keys.length === 1 && keys.includes('final')) {
+    const inner = validateAndParsePayload(JSON.stringify(parsed.final));
+    if (!inner.ok) {
+      return inner;
+    }
+    return { ok: true, turn: { final: { edits: inner.edits } } };
+  }
+  return { ok: false, error: 'bad_shape' };
+}
+
 export async function callModel(input) {
   let apiKeyForScrub = '';
   try {
@@ -194,7 +225,10 @@ export async function callModel(input) {
       return { ok: false, error: 'bad_input' };
     }
 
-    const { apiKey, model, prompt, fetchImpl, timeoutMs, provider, baseUrl } = input;
+    const { apiKey, model, prompt, fetchImpl, timeoutMs, provider, baseUrl, mode } = input;
+    if (mode !== undefined && mode !== 'edits' && mode !== 'turn') {
+      return { ok: false, error: 'bad_input' };
+    }
     apiKeyForScrub = typeof apiKey === 'string' ? apiKey : '';
 
     if (typeof apiKey !== 'string' || apiKey.trim().length === 0) {
@@ -385,12 +419,12 @@ export async function callModel(input) {
           : null;
     }
 
-    const validationResult = validateAndParsePayload(candidateText);
+    const validationResult = mode === 'turn' ? validateAndParseTurn(candidateText) : validateAndParsePayload(candidateText);
     if (!validationResult.ok) {
       return validationResult;
     }
 
-    const out = { ok: true, edits: validationResult.edits };
+    const out = mode === 'turn' ? { ok: true, turn: validationResult.turn } : { ok: true, edits: validationResult.edits };
     if (effectiveProvider === 'gemini' && apiJson.usageMetadata !== undefined) {
       out.usage = apiJson.usageMetadata;
     } else if (effectiveProvider === 'openai-compatible' && isPlainObject(apiJson.usage)) {
