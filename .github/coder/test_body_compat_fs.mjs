@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { createRootFs } from "./body_compat_fs.js";
-import { discoverBody, buildCatalog, renderCatalogPrompt, loadSkill } from "./body_compat.js";
+import { discoverBody, loadSkill } from "./body_compat.js";
 
 test("body_compat_fs adapter tests", async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "body-compat-fs-"));
@@ -157,5 +158,54 @@ test("body_compat_fs adapter tests", async (t) => {
 
     const markerExistsAfter = await fs.stat(markerFile).then(() => true).catch(() => false);
     assert.equal(markerExistsAfter, false);
+  });
+
+  await test("7. hardening: hardlinks, exact maxFileBytes, fifo non-hanging, root replacement, O_NOFOLLOW check", async () => {
+    // (a) hardlink refusal
+    const hTarget = path.join(tmpDir, "hard_target.txt");
+    const hLink = path.join(tmpDir, "hard_link.txt");
+    await fs.writeFile(hTarget, "hardlink content");
+    await fs.link(hTarget, hLink);
+    const resHard = await rootFs.read("hard_link.txt");
+    assert.equal(resHard, null);
+
+    // (b) maxFileBytes exact boundary
+    const exactFs = await createRootFs(tmpDir, { maxFileBytes: 5 });
+    await fs.writeFile(path.join(tmpDir, "exact5.txt"), "12345");
+    await fs.writeFile(path.join(tmpDir, "over6.txt"), "123456");
+    assert.equal(await exactFs.read("exact5.txt"), "12345");
+    assert.equal(await exactFs.read("over6.txt"), null);
+
+    // (c) FIFO test with timeout
+    const fifoPath = path.join(tmpDir, "myfifo");
+    let fifoCreated = false;
+    try {
+      execFileSync("mkfifo", [fifoPath]);
+      fifoCreated = true;
+    } catch {}
+
+    if (fifoCreated) {
+      const p = rootFs.read("myfifo");
+      const timeoutP = new Promise((resolve) => setTimeout(() => resolve("timeout"), 2000));
+      const res = await Promise.race([p, timeoutP]);
+      assert.notEqual(res, "timeout");
+      assert.equal(res, null);
+    }
+
+    // (d) root replaced after createRootFs
+    const replaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "body-compat-replace-"));
+    const altFs = await createRootFs(replaceDir);
+    const oldReplaceDir = replaceDir + "-old";
+    await fs.rename(replaceDir, oldReplaceDir);
+    await fs.mkdir(replaceDir);
+    await fs.writeFile(path.join(replaceDir, "AGENTS.md"), "new root agents");
+    assert.equal(await altFs.read("AGENTS.md"), null);
+    assert.deepEqual(await altFs.list("."), []);
+    await fs.rm(replaceDir, { recursive: true, force: true });
+    await fs.rm(oldReplaceDir, { recursive: true, force: true });
+
+    // (e) O_NOFOLLOW source check
+    const codeSource = await fs.readFile(path.join(import.meta.dirname, "body_compat_fs.js"), "utf8");
+    assert.equal(codeSource.includes("O_NOFOLLOW"), true);
   });
 });
