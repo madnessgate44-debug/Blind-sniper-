@@ -195,7 +195,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-log
-          path: ${{ runner.temp }}/flow/out/test.log
+          path: |
+            ${{ runner.temp }}/flow/out/test.log
+            ${{ runner.temp }}/flow/out/summary.json
           if-no-files-found: ignore
 
   publish:
@@ -310,7 +312,7 @@ jobs:
             log_sha256: .log_sha256,
             edits_sha256: .edits_sha256,
             patch_sha256: .patch_sha256
-          }' "$FLOWDIR/out/result.json")
+          } + (if .test_summary then {test_summary: .test_summary} else {} end)' "$FLOWDIR/out/result.json")
 
           curl -fsSL --fail-with-body --max-time 120 \
             -X POST \
@@ -324,4 +326,3 @@ jobs:
         with:
           name: result
           path: ${{ runner.temp }}/flow/out/result.json
-
