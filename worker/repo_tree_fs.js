@@ -1,4 +1,4 @@
-export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, maxEntries = 5000, maxFileBytes = 100000, maxReads = 10, maxTotalBytes = 500000, maxTreeBytes = 1000000 }) {
+export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, signal: treeSignal, maxEntries = 5000, maxFileBytes = 100000, maxReads = 10, maxTotalBytes = 500000, maxTreeBytes = 1000000 }) {
   if (
     typeof owner !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(owner) ||
     typeof repo !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(repo) ||
@@ -78,7 +78,7 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, m
 
   let res;
   try {
-    res = await fetchImpl(treeUrl, { headers, redirect: 'error' });
+    res = await fetchImpl(treeUrl, treeSignal ? { headers, redirect: 'manual', signal: treeSignal } : { headers, redirect: 'manual' });
   } catch {
     return { ok: false, error: 'tree_unavailable' };
   }
@@ -226,7 +226,7 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, m
       return cachedLists.get(dir) || [];
     },
 
-    async read(path) {
+    async read(path, signal) {
       if (!isSafePath(path) || !files.has(path)) {
         statsData.refused++;
         throw new Error('refused');
@@ -256,7 +256,7 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, m
 
       let resContent;
       try {
-        resContent = await fetchImpl(contentsUrl, { headers: contentHeaders, redirect: 'error' });
+        resContent = await fetchImpl(contentsUrl, signal ? { headers: contentHeaders, redirect: 'manual', signal } : { headers: contentHeaders, redirect: 'manual' });
       } catch {
         statsData.failed++;
         throw new Error('read_failed');
