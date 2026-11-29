@@ -85,6 +85,24 @@ jobs:
           name: edits
           path: ${{ runner.temp }}/flow/edits.json
 
+  unit_tests:
+    name: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Run coder unit tests
+        run: |
+          set -euo pipefail
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          node --test .github/coder/test_*.mjs
+
   test:
     name: test
     needs: prepare
