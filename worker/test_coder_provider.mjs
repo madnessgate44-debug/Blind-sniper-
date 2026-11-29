@@ -54,7 +54,7 @@ test('openai-compatible success returns edits and usage', async () => {
   assert.strictEqual(requestedUrl, 'https://example.test/v1/chat/completions');
   assert.strictEqual(requestedHeaders['Authorization'], 'Bearer secret-key-123');
   assert.strictEqual(requestedHeaders['x-goog-api-key'], undefined);
-  assert.strictEqual(requestedOpts.redirect, 'error');
+  assert.strictEqual(requestedOpts.redirect, 'manual');
 
   const parsedBody = JSON.parse(requestedBody);
   assert.strictEqual(parsedBody.model, 'gpt-4o');
