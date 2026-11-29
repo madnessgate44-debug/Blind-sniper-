@@ -37,6 +37,97 @@ function isNonEmptyString(val) {
   return typeof val === 'string' && val.length > 0;
 }
 
+export function resolveModelConfig(env) {
+  if (!env || typeof env !== 'object') {
+    return { ok: true, config: { apiKey: undefined, model: undefined } };
+  }
+
+  const provider = env.MODEL_PROVIDER;
+  if (provider === undefined || provider === '' || provider === 'gemini') {
+    return {
+      ok: true,
+      config: {
+        apiKey: env.GEMINI_API_KEY,
+        model: env.GEMINI_MODEL,
+      },
+    };
+  }
+
+  if (provider === 'openai-compatible') {
+    const { MODEL_BASE_URL, MODEL_API_KEY, MODEL_NAME, MODEL_ALLOWED_HOST } = env;
+    if (
+      !isNonEmptyString(MODEL_BASE_URL) ||
+      !isNonEmptyString(MODEL_API_KEY) ||
+      !isNonEmptyString(MODEL_NAME) ||
+      !isNonEmptyString(MODEL_ALLOWED_HOST)
+    ) {
+      return { ok: false };
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(MODEL_BASE_URL);
+    } catch {
+      return { ok: false };
+    }
+
+    if (parsedUrl.protocol !== 'https:') {
+      return { ok: false };
+    }
+
+    if (
+      isNonEmptyString(parsedUrl.username) ||
+      isNonEmptyString(parsedUrl.password) ||
+      isNonEmptyString(parsedUrl.search) ||
+      isNonEmptyString(parsedUrl.hash)
+    ) {
+      return { ok: false };
+    }
+
+    if (parsedUrl.port !== '') {
+      return { ok: false };
+    }
+
+    const hostname = parsedUrl.hostname;
+    const allowedHost = MODEL_ALLOWED_HOST;
+
+    if (hostname.toLowerCase() !== allowedHost.toLowerCase()) {
+      return { ok: false };
+    }
+
+    if (/^[0-9.]+$/.test(hostname) || hostname.includes(':') || hostname.startsWith('[')) {
+      return { ok: false };
+    }
+
+    const lowerHost = hostname.toLowerCase();
+    if (
+      lowerHost === 'localhost' ||
+      lowerHost.endsWith('.local') ||
+      lowerHost.endsWith('.internal') ||
+      lowerHost.endsWith('.localhost') ||
+      lowerHost.endsWith('.lan')
+    ) {
+      return { ok: false };
+    }
+
+    if (!hostname.includes('.')) {
+      return { ok: false };
+    }
+
+    return {
+      ok: true,
+      config: {
+        provider: 'openai-compatible',
+        baseUrl: MODEL_BASE_URL,
+        apiKey: MODEL_API_KEY,
+        model: MODEL_NAME,
+      },
+    };
+  }
+
+  return { ok: false };
+}
+
 function isValidRepoPath(p) {
   if (typeof p !== 'string' || p.length === 0 || p.length > MAX_PATH_LEN) {
     return false;
@@ -189,10 +280,13 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
   };
 
   const wrappedCallModel = async (prompt) => {
+    const resolved = resolveModelConfig(env);
+    if (!resolved.ok) {
+      return { ok: false, error: 'model_config_invalid' };
+    }
     try {
       return await callModel({
-        apiKey: env?.GEMINI_API_KEY,
-        model: env?.GEMINI_MODEL,
+        ...resolved.config,
         prompt,
         fetchImpl: doFetch,
       });
