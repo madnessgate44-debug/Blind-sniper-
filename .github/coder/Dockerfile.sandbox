@@ -1,0 +1,5 @@
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+RUN apt-get update && apt-get install -y --no-install-recommends git=1:2.47.3-0+deb13u1 nodejs=20.19.2+dfsg-1+deb13u3 && rm -rf /var/lib/apt/lists/*
+RUN test "$(git --version)" = "git version 2.47.3" && test "$(node --version)" = "v20.19.2" && test "$(python3 -c 'import sys; print(sys.version_info.major, sys.version_info.minor, sys.version_info.micro, sep=".")')" = "3.12.16"
+RUN git config --system --add safe.directory /work
+

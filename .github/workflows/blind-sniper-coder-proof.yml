@@ -1,0 +1,73 @@
+name: Blind Sniper Coder Docker Proof
+
+on:
+  pull_request:
+    paths:
+      - '.github/coder/**'
+      - '.github/workflows/blind-sniper-coder-proof.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  SANDBOX_IMAGE: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Build sandbox image
+        run: |
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+
+      - name: Check tool versions
+        run: node --version && docker --version
+
+      - name: Record runtime provenance
+        run: |
+          set +e
+          IMG="$SANDBOX_IMAGE"
+          BASE=$(grep -m1 '^FROM ' .github/coder/Dockerfile.sandbox)
+          VERS=$(docker run --rm --network none --user 65534:65534 --read-only "$IMG" sh -c 'git --version; node --version; python3 -V; dpkg-query -W git nodejs | tr "\t" "="' 2>&1 | tr '\n' ' ')
+          echo "image_id=$IMG"; echo "dockerfile_base=$BASE"; echo "versions=$VERS"; docker --version; node --version
+          echo "::notice title=PROVENANCE::image_id=$IMG | $BASE | $VERS | runner_node=$(node --version) | docker=$(docker --version)"
+
+      - name: Run Docker sandbox fixture proof
+        run: node .github/coder/docker_proof.mjs
+
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Build sandbox image
+        run: |
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+
+      - name: Record runtime provenance
+        run: |
+          set +e
+          IMG="$SANDBOX_IMAGE"
+          BASE=$(grep -m1 '^FROM ' .github/coder/Dockerfile.sandbox)
+          VERS=$(docker run --rm --network none --user 65534:65534 --read-only "$IMG" sh -c 'git --version; node --version; python3 -V; dpkg-query -W git nodejs | tr "\t" "="' 2>&1 | tr '\n' ' ')
+          echo "image_id=$IMG"; echo "dockerfile_base=$BASE"; echo "versions=$VERS"; docker --version; node --version
+          echo "::notice title=PROVENANCE::image_id=$IMG | $BASE | $VERS | runner_node=$(node --version) | docker=$(docker --version)"
+
+      - name: Run baseline proof
+        run: node .github/coder/baseline_proof.mjs
