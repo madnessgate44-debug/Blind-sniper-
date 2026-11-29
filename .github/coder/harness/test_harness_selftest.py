@@ -33,7 +33,7 @@ class HarnessSelfTest(unittest.TestCase):
             f.write(content)
         return path
 
-    def _run_harness(self, extra_args: list[str] | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
+    def _run_harness(self, extra_args: list[str] | None = None, env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
         cmd = [
             sys.executable,
             "-I",
@@ -47,6 +47,7 @@ class HarnessSelfTest(unittest.TestCase):
         proc = subprocess.run(
             cmd,
             cwd=self.cwd_dir,
+            env=env,
             capture_output=True,
             text=True,
         )
@@ -216,6 +217,103 @@ class HarnessSelfTest(unittest.TestCase):
         proc, att = self._run_harness()
         self.assertEqual(proc.returncode, 1)
         self.assertNotEqual(att["verdict"], "pass")
+
+    def test_11_git_config_passthrough_exact_trio_only(self) -> None:
+        cases = [
+            (
+                "exact trio",
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/work",
+                },
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/work",
+                    "GIT_CONFIG_KEY_1": None,
+                },
+            ),
+            (
+                "wrong value",
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/etc",
+                },
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": None,
+                    "GIT_CONFIG_KEY_1": None,
+                },
+            ),
+            (
+                "wrong count",
+                {
+                    "GIT_CONFIG_COUNT": "2",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/work",
+                },
+                {
+                    "GIT_CONFIG_COUNT": None,
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/work",
+                    "GIT_CONFIG_KEY_1": None,
+                },
+            ),
+            (
+                "extra key",
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/work",
+                    "GIT_CONFIG_KEY_1": "core.hooksPath",
+                },
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "safe.directory",
+                    "GIT_CONFIG_VALUE_0": "/work",
+                    "GIT_CONFIG_KEY_1": None,
+                },
+            ),
+            (
+                "none",
+                {},
+                {
+                    "GIT_CONFIG_COUNT": None,
+                    "GIT_CONFIG_KEY_0": None,
+                    "GIT_CONFIG_VALUE_0": None,
+                    "GIT_CONFIG_KEY_1": None,
+                },
+            ),
+        ]
+        for name, parent_updates, expected in cases:
+            with self.subTest(case=name):
+                base_env = {
+                    k: v
+                    for k, v in os.environ.items()
+                    if not k.startswith("GIT_CONFIG")
+                }
+                base_env.update(parent_updates)
+                content = (
+                    "import os\n"
+                    "import unittest\n\n"
+                    "EXPECTED = " + repr(expected) + "\n\n"
+                    "class T(unittest.TestCase):\n"
+                    "    def test_env(self) -> None:\n"
+                    "        actual = {\n"
+                    "            'GIT_CONFIG_COUNT': os.environ.get('GIT_CONFIG_COUNT'),\n"
+                    "            'GIT_CONFIG_KEY_0': os.environ.get('GIT_CONFIG_KEY_0'),\n"
+                    "            'GIT_CONFIG_VALUE_0': os.environ.get('GIT_CONFIG_VALUE_0'),\n"
+                    "            'GIT_CONFIG_KEY_1': os.environ.get('GIT_CONFIG_KEY_1'),\n"
+                    "        }\n"
+                    "        self.assertEqual(actual, EXPECTED)\n"
+                )
+                self._write_test_file(content, "test_git_config_env.py")
+                proc, att = self._run_harness(env=base_env)
+                self.assertEqual(proc.returncode, 0, msg=name)
+                self.assertEqual(att.get("verdict"), "pass", msg=proc.stdout)
 
 
 if __name__ == "__main__":
