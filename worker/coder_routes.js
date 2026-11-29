@@ -163,7 +163,7 @@ export async function handleCoderRequest(request, env, deps) {
     }
 
     // Step 1b: Body size (<= 2000 bytes => 413) & JSON object parsing
-    const bodyRes = await readBoundedBody(request, (pathname === '/coder/repair') ? 131072 : 2000);
+    const bodyRes = await readBoundedBody(request, (pathname === '/coder/repair') ? 131072 : (pathname === '/coder/result') ? 16384 : 2000);
     if (!bodyRes.ok) {
       return jsonResponse(bodyRes.status, { ok: false, error: bodyRes.error });
     }
