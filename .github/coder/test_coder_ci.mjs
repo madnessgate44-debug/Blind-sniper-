@@ -680,6 +680,87 @@ describe('coder_ci CLI', () => {
       return { editsFile, editsSha, patchSha, jobJsonFile, logFile };
     }
 
+    it('writes pr_body.md with real counts and the actual round', () => {
+      const taskId = 'task-prbody-1';
+      const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
+      fs.writeFileSync(path.join(path.dirname(logFile), 'summary.json'), JSON.stringify({ verdict: 'pass', exit_code: 0, tests_ran: 7, attested: true, log_tail: 'SECRET-LOG-LINE' }));
+      const outDir = path.join(fx.workRoot, 'pub_out_prbody');
+
+      const res = runCli([
+        'publish',
+        '--repo',
+        fx.cloneDir,
+        '--edits',
+        editsFile,
+        '--edits-sha256',
+        editsSha,
+        '--patch-sha256',
+        patchSha,
+        '--base-sha',
+        fx.baseSha,
+        '--task-id',
+        taskId,
+        '--run-id',
+        '101',
+        '--run-attempt',
+        '1',
+        '--test-job-json',
+        jobJsonFile,
+        '--test-log',
+        logFile,
+        '--test-job-name',
+        'test',
+        '--out',
+        outDir,
+      ]);
+
+      assert.equal(res.status, 0, res.stderr);
+      const body = fs.readFileSync(path.join(outDir, 'pr_body.md'), 'utf8');
+      assert.ok(body.includes('- Tests ran: 7'));
+      assert.ok(body.includes('- Verdict: pass'));
+      assert.ok(body.includes('Repair rounds used: 1 of 3'));
+      assert.ok(body.includes('bs/task-prbody-1'));
+      assert.ok(!body.includes('SECRET-LOG-LINE'));
+      assert.match(body, /`(tests|scripts|docs)\//);
+    });
+
+    it('writes no pr_body.md when there is no test summary', () => {
+      const taskId = 'task-prbody-2';
+      const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
+      const outDir = path.join(fx.workRoot, 'pub_out_prbody2');
+
+      const res = runCli([
+        'publish',
+        '--repo',
+        fx.cloneDir,
+        '--edits',
+        editsFile,
+        '--edits-sha256',
+        editsSha,
+        '--patch-sha256',
+        patchSha,
+        '--base-sha',
+        fx.baseSha,
+        '--task-id',
+        taskId,
+        '--run-id',
+        '101',
+        '--run-attempt',
+        '1',
+        '--test-job-json',
+        jobJsonFile,
+        '--test-log',
+        logFile,
+        '--test-job-name',
+        'test',
+        '--out',
+        outDir,
+      ]);
+
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(fs.existsSync(path.join(outDir, 'pr_body.md')), false);
+    });
+
     it('publishes bs/<task-id> on valid job JSON without altering origin main', () => {
       const taskId = 'task-ok-1';
       const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
@@ -1256,6 +1337,54 @@ describe('coder_ci CLI', () => {
 
       assert.equal(res.status, 0, res.stderr);
       assert.equal(fs.readFileSync(path.join(outDir, 'published.txt'), 'utf8').trim(), 'yes');
+    });
+
+    it('pr_body.md reports round 2 and real tests_ran when published from test-r2', () => {
+      const taskId = 'task-prbody-r2';
+      const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
+      const jobData = JSON.parse(fs.readFileSync(jobJsonFile, 'utf8'));
+      jobData.name = 'test-r2';
+      fs.writeFileSync(jobJsonFile, JSON.stringify(jobData, null, 2), 'utf8');
+      const outDir = path.join(fx.workRoot, 'pub_out_prbody_r2');
+
+      fs.writeFileSync(
+        path.join(path.dirname(logFile), 'summary.json'),
+        JSON.stringify({ verdict: 'pass', exit_code: 0, tests_ran: 12, attested: true, log_tail: 'x' }),
+        'utf8'
+      );
+
+      const res = runCli([
+        'publish',
+        '--repo',
+        fx.cloneDir,
+        '--edits',
+        editsFile,
+        '--edits-sha256',
+        editsSha,
+        '--patch-sha256',
+        patchSha,
+        '--base-sha',
+        fx.baseSha,
+        '--task-id',
+        taskId,
+        '--run-id',
+        '101',
+        '--run-attempt',
+        '1',
+        '--test-job-json',
+        jobJsonFile,
+        '--test-log',
+        logFile,
+        '--test-job-name',
+        'test-r2',
+        '--out',
+        outDir,
+      ]);
+
+      assert.equal(res.status, 0, res.stderr);
+      const body = fs.readFileSync(path.join(outDir, 'pr_body.md'), 'utf8');
+      assert.ok(body.includes('Repair rounds used: 2 of 3'));
+      assert.ok(body.includes('- Tests ran: 12'));
     });
 
     it('rejects a job record named test-r2 when no --test-job-name is given', () => {
