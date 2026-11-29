@@ -597,4 +597,4 @@ export async function loadSkill(fsLike, skillEntry) {
     body: parsed.body,
     files: skillEntry.files
   };
-      }
+}
