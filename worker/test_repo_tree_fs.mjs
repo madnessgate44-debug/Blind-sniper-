@@ -270,7 +270,7 @@ test('read happy path asserts exact URL, headers, and ONE tree call total across
   const readCall = calls.find(c => c.url.includes('/contents/'));
   assert.ok(readCall);
   assert.equal(readCall.url, `https://api.github.com/repos/myowner/myrepo/contents/file.txt?ref=${sha}`);
-  assert.equal(readCall.options.redirect, 'error');
+  assert.equal(readCall.options.redirect, 'manual');
   assert.equal(readCall.options.headers['Authorization'], `Bearer ${TOKEN}`);
   assert.equal(readCall.options.headers['Accept'], 'application/vnd.github.raw+json');
 });
