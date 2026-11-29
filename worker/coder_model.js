@@ -276,7 +276,7 @@ export async function callModel(input) {
         temperature: 0,
         response_format: { type: 'json_object' },
       };
-      fetchOptions.redirect = 'error';
+      fetchOptions.redirect = 'manual';
     }
 
     const body = JSON.stringify(bodyObj);
