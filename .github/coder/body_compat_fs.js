@@ -173,12 +173,26 @@ export async function createRootFs(rootPath, opts = {}) {
           return null;
         }
 
-        const buf = Buffer.alloc(maxFileBytes + 2);
-        const { bytesRead } = await handle.read(buf, 0, maxFileBytes + 2, 0);
-        if (bytesRead > maxFileBytes) {
+        const chunkSize = 65536;
+        const buf = Buffer.alloc(maxFileBytes + 1);
+        let totalRead = 0;
+        let position = 0;
+
+        while (totalRead <= maxFileBytes) {
+          const toRead = Math.min(chunkSize, maxFileBytes + 1 - totalRead);
+          const { bytesRead } = await handle.read(buf, totalRead, toRead, position);
+          if (bytesRead === 0) {
+            break;
+          }
+          totalRead += bytesRead;
+          position += bytesRead;
+        }
+
+        if (totalRead > maxFileBytes || totalRead !== hStat.size) {
           return null;
         }
-        return buf.toString("utf8", 0, bytesRead);
+
+        return buf.toString("utf8", 0, totalRead);
       } catch {
         return null;
       } finally {
