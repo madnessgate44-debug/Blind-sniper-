@@ -78,7 +78,11 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, s
 
   let res;
   try {
+<<<<<<< madnessgate44-debug-patch-34
     res = await fetchImpl(treeUrl, treeSignal ? { headers, redirect: 'manual', signal: treeSignal } : { headers, redirect: 'manual' });
+=======
+    res = await fetchImpl(treeUrl, { headers, redirect: 'manual' });
+>>>>>>> madnessgate44-debug-patch-33
   } catch {
     return { ok: false, error: 'tree_unavailable' };
   }
@@ -256,7 +260,11 @@ export async function createGithubTreeFs({ owner, repo, sha, token, fetchImpl, s
 
       let resContent;
       try {
+<<<<<<< madnessgate44-debug-patch-34
         resContent = await fetchImpl(contentsUrl, signal ? { headers: contentHeaders, redirect: 'manual', signal } : { headers: contentHeaders, redirect: 'manual' });
+=======
+        resContent = await fetchImpl(contentsUrl, { headers: contentHeaders, redirect: 'manual' });
+>>>>>>> madnessgate44-debug-patch-33
       } catch {
         statsData.failed++;
         throw new Error('read_failed');
