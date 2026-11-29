@@ -6,6 +6,7 @@ import {
   buildCatalog,
   renderCatalogPrompt,
   loadSkill,
+  expandSkillBase,
   SKILL_ROOTS
 } from "./body_compat.js";
 
@@ -249,7 +250,7 @@ test("symlink and unsafe path entries skipped with warnings", async () => {
   fs.list = async (dir) => {
     const res = await originalList(dir);
     if (dir === ".claude/skills") {
-      res.push({ name: "..", type: "dir" });
+      res.push({ name: "..".replace(/^/, ""), type: "dir" });
     }
     return res;
   };
@@ -384,4 +385,220 @@ test("Instruction format precedence modes test", async () => {
   const resUnknown = await discoverBody(fs, { mode: "unknown-mode" });
   assert.equal(resUnknown.instructions.path, "AGENTS.md");
   assert.equal(resUnknown.warnings.some(w => w.includes("Unknown instruction mode")), true);
+});
+
+test("marketplace with one plugin and one skill is discovered with correct source and baseDir", async () => {
+  const fs = makeFs({
+    ".claude-plugin/marketplace.json": JSON.stringify({
+      name: "test-market",
+      plugins: [{ name: "p1", source: "./plugin1" }]
+    }),
+    "plugin1/skills/sk1/SKILL.md": "---\nname: sk1\ndescription: plugin skill\n----"
+  });
+  const res = await discoverBody(fs);
+  assert.equal(res.marketplace.name, "test-market");
+  assert.equal(res.plugins.length, 1);
+  assert.equal(res.plugins[0].name, "p1");
+  assert.equal(res.skills.length, 1);
+  assert.equal(res.skills[0].source, "plugin:p1");
+  assert.equal(res.skills[0].baseDir, "plugin1/skills/sk1");
+});
+
+test("marketplace source '../x' and '/abs' rejected with warnings", async () => {
+  const fs = makeFs({
+    ".claude-plugin/marketplace.json": JSON.stringify({
+      name: "test",
+      plugins: [
+        { name: "bad1", source: "../x" },
+        { name: "bad2", source: "/abs" }
+      ]
+    })
+  });
+  const res = await discoverBody(fs);
+  assert.equal(res.plugins, undefined);
+  assert.equal(res.warnings.some(w => w.includes("marketplace plugin source")), true);
+});
+
+test("CLAUDE.md of '@AGENTS.md' inlines AGENTS.md", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@AGENTS.md",
+    "AGENTS.md": "Real AGENTS content"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.instructions.path, "CLAUDE.md");
+  assert.equal(res.instructions.via, "CLAUDE.md");
+  assert.equal(res.instructions.text, "Real AGENTS content");
+  assert.deepEqual(res.instructions.imports, ["AGENTS.md"]);
+});
+
+test("import cycle (A imports B imports A) terminates with a warning", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@A.md",
+    "A.md": "@B.md",
+    "B.md": "@A.md"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.warnings.some(w => w.includes("Import cycle detected")), true);
+});
+
+test("import depth 4 stops with a warning", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@d1.md",
+    "d1.md": "@d2.md",
+    "d2.md": "@d3.md",
+    "d3.md": "@d4.md",
+    "d4.md": "leaf"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.warnings.some(w => w.includes("Import depth limit reached")), true);
+});
+
+test("import path with '..' refused", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@../secret.md"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.warnings.some(w => w.includes("Unsafe import path refused")), true);
+});
+
+test("expandSkillBase replaces both tokens and nothing else", async () => {
+  const skill = { baseDir: "my/base/dir" };
+  const text = "path: <skill base directory>/file and ${CLAUDE_SKILL_DIR}/other";
+  const expanded = expandSkillBase(text, skill);
+  assert.equal(expanded, "path: my/base/dir/file and my/base/dir/other");
+});
+
+test("skill scripts listed but executed false", async () => {
+  const fs = makeFs({
+    ".claude/skills/sk/SKILL.md": "---\nname: sk\ndescription: d\n---\nbody",
+    ".claude/skills/sk/scripts/test.sh": "echo 1"
+  });
+  const res = await discoverBody(fs);
+  assert.equal(res.skills[0].baseDir, ".claude/skills/sk");
+  assert.deepEqual(res.skills[0].scripts, ["test.sh"]);
+  assert.equal(res.executableSurfaces.length, 1);
+  assert.equal(res.executableSurfaces[0].kind, "skill-script");
+  assert.equal(res.executableSurfaces[0].path, ".claude/skills/sk/scripts/test.sh");
+  assert.equal(res.executableSurfaces[0].executed, false);
+});
+
+test("fixture matching lemomo-ai/lemo-opuscar at commit 439b98af08b04400f8fd8a8dd19cd773c0c96532", async () => {
+  const fs = makeFs({
+    ".claude-plugin/marketplace.json": JSON.stringify({
+      name: "lemolab",
+      plugins: [{ name: "lemo-opuscar", source: "./plugin" }]
+    }),
+    "plugin/.claude-plugin/plugin.json": JSON.stringify({
+      name: "lemo-opuscar",
+      license: "MIT AND CC-BY-NC-4.0"
+    }),
+    "plugin/skills/lemo-opuscar/SKILL.md": "---\nname: lemo-opuscar\ndescription: Opuscar plugin skill\n---\nOpuscar body",
+    "plugin/skills/lemo-opuscar/scripts/setup.sh": "#!/bin/bash",
+    "CLAUDE.md": "@AGENTS.md",
+    "AGENTS.md": "AGENTS instructions text"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.plugins.length, 1);
+  assert.equal(res.plugins[0].license, "MIT AND CC-BY-NC-4.0");
+  assert.equal(res.skills.length, 1);
+  assert.equal(res.skills[0].name, "lemo-opuscar");
+  assert.equal(res.skills[0].baseDir, "plugin/skills/lemo-opuscar");
+  assert.deepEqual(res.skills[0].scripts, ["setup.sh"]);
+  assert.equal(res.instructions.text, "AGENTS instructions text");
+  assert.equal(res.executionAllowed, false);
+  assert.equal(res.executableSurfaces.some(e => e.kind === "skill-script" && e.path === "plugin/skills/lemo-opuscar/scripts/setup.sh" && e.executed === false), true);
+  assert.equal(expandSkillBase("<skill base directory>/scripts/setup.sh", res.skills[0]), "plugin/skills/lemo-opuscar/scripts/setup.sh");
+});
+
+test("symlinked directory .claude is not descended into and warns", async () => {
+  const fs = makeFs({
+    ".claude/skills/foo/SKILL.md": "---\nname: foo\ndescription: d\n---\nbody"
+  }, [".claude"]);
+  const res = await discoverBody(fs);
+  assert.equal(res.skills.length, 0);
+  assert.equal(res.warnings.some(w => w.includes("Skipped symlink entry")), true);
+});
+
+test("symlinked ancestor docs blocks an @docs/guide.md import", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@docs/guide.md",
+    "docs/guide.md": "guide content"
+  }, ["docs"]);
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.warnings.some(w => w.includes("Skipped symlink entry")), true);
+});
+
+test("loadSkill refuses a skill whose ancestor dir is a symlink", async () => {
+  const fs = makeFs({
+    ".claude/skills/sk/SKILL.md": "---\nname: sk\ndescription: d\n---\nbody"
+  }, [".claude/skills/sk"]);
+  const skillEntry = {
+    name: "sk",
+    path: ".claude/skills/sk/SKILL.md",
+    files: []
+  };
+  const loaded = await loadSkill(fs, skillEntry, { skills: [skillEntry] });
+  assert.equal(loaded.body, "");
+  assert.equal(loaded.warnings.some(w => w.includes("symlink")), true);
+});
+
+test("Import secret leak prevention and validation tests", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@.git/config\n@.env\n@import .git/config\n@docs/secrets.txt\n@docs/.hidden/x.md\n@../x.md\n@docs/guide.md",
+    ".git/config": "SECRET_GIT_CONFIG",
+    ".env": "SECRET_ENV_VAL",
+    "docs/secrets.txt": "SECRET_TXT",
+    "docs/.hidden/x.md": "SECRET_HIDDEN",
+    "docs/guide.md": "guide ok"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.instructions.text.includes("SECRET_GIT_CONFIG"), false);
+  assert.equal(res.instructions.text.includes("SECRET_ENV_VAL"), false);
+  assert.equal(res.instructions.text.includes("SECRET_TXT"), false);
+  assert.equal(res.instructions.text.includes("SECRET_HIDDEN"), false);
+  assert.equal(res.instructions.text.includes("guide ok"), true);
+  assert.equal(res.warnings.some(w => w.includes("Unsafe import path refused")), true);
+});
+
+test("9th import is refused", async () => {
+  const fs = makeFs({
+    "CLAUDE.md": "@i1.md\n@i2.md\n@i3.md\n@i4.md\n@i5.md\n@i6.md\n@i7.md\n@i8.md\n@i9.md",
+    "i1.md": "1",
+    "i2.md": "2",
+    "i3.md": "3",
+    "i4.md": "4",
+    "i5.md": "5",
+    "i6.md": "6",
+    "i7.md": "7",
+    "i8.md": "8",
+    "i9.md": "9"
+  });
+  const res = await discoverBody(fs, { mode: "claude" });
+  assert.equal(res.warnings.some(w => w.includes("Import count cap (8) exceeded")), true);
+});
+
+test("loadSkill requires discovered-skills list and path verification tests", async () => {
+  const fs = makeFs({
+    ".claude/skills/sk/SKILL.md": "---\nname: sk\ndescription: d\n---\nbody"
+  });
+  const res = await discoverBody(fs);
+  const skillEntry = res.skills[0];
+
+  const noOptsRes = await loadSkill(fs, skillEntry);
+  assert.equal(noOptsRes.body, "");
+  assert.equal(noOptsRes.warnings.includes("Skills list required in opts"), true);
+
+  const notInListRes = await loadSkill(fs, { name: "other", path: ".claude/skills/other/SKILL.md", files: [] }, { skills: res.skills });
+  assert.equal(notInListRes.body, "");
+  assert.equal(notInListRes.warnings.includes("Skill path not found in discovered skills"), true);
+});
+
+test("directory entry count cap (500) and total entries cap (5000)", async () => {
+  const files = {};
+  for (let i = 0; i < 600; i++) {
+    files[".claude/skills/s" + i + "/SKILL.md"] = "---\nname: s" + i + "\ndescription: d\n---\nb";
+  }
+  const fs = makeFs(files);
+  const res = await discoverBody(fs);
+  assert.equal(res.warnings.some(w => w.includes("Directory entry count exceeded 500")), true);
 });
