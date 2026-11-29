@@ -153,7 +153,7 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
     const encoder = new TextEncoder();
 
     for (const path of paths) {
-      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=${env.CODER_WORKFLOW_SHA}`;
+      const url = `https://api.github.com/repos/${env.GH_OWNER}/${env.GH_REPO}/contents/${encodeRepoPath(path)}?ref=main`;
       try {
         const res = await doFetch(url, {
           headers: {
