@@ -1217,5 +1217,121 @@ describe('coder_ci CLI', () => {
       ]);
       assert.equal(badTaskIdRes.status, 2);
     });
+
+    it('accepts --test-job-name test-r2 when the job record is named test-r2', () => {
+      const taskId = 'task-jn-1';
+      const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
+      const jobData = JSON.parse(fs.readFileSync(jobJsonFile, 'utf8'));
+      jobData.name = 'test-r2';
+      fs.writeFileSync(jobJsonFile, JSON.stringify(jobData, null, 2), 'utf8');
+      const outDir = path.join(fx.workRoot, 'pub_out_jn1');
+
+      const res = runCli([
+        'publish',
+        '--repo',
+        fx.cloneDir,
+        '--edits',
+        editsFile,
+        '--edits-sha256',
+        editsSha,
+        '--patch-sha256',
+        patchSha,
+        '--base-sha',
+        fx.baseSha,
+        '--task-id',
+        taskId,
+        '--run-id',
+        '101',
+        '--run-attempt',
+        '1',
+        '--test-job-json',
+        jobJsonFile,
+        '--test-log',
+        logFile,
+        '--test-job-name',
+        'test-r2',
+        '--out',
+        outDir,
+      ]);
+
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(fs.readFileSync(path.join(outDir, 'published.txt'), 'utf8').trim(), 'yes');
+    });
+
+    it('rejects a job record named test-r2 when no --test-job-name is given', () => {
+      const taskId = 'task-jn-2';
+      const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
+      const jobData = JSON.parse(fs.readFileSync(jobJsonFile, 'utf8'));
+      jobData.name = 'test-r2';
+      fs.writeFileSync(jobJsonFile, JSON.stringify(jobData, null, 2), 'utf8');
+      const outDir = path.join(fx.workRoot, 'pub_out_jn2');
+
+      const res = runCli([
+        'publish',
+        '--repo',
+        fx.cloneDir,
+        '--edits',
+        editsFile,
+        '--edits-sha256',
+        editsSha,
+        '--patch-sha256',
+        patchSha,
+        '--base-sha',
+        fx.baseSha,
+        '--task-id',
+        taskId,
+        '--run-id',
+        '101',
+        '--run-attempt',
+        '1',
+        '--test-job-json',
+        jobJsonFile,
+        '--test-log',
+        logFile,
+        '--out',
+        outDir,
+      ]);
+
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(fs.readFileSync(path.join(outDir, 'published.txt'), 'utf8').trim(), 'no');
+      const resultObj = JSON.parse(fs.readFileSync(path.join(outDir, 'result.json'), 'utf8'));
+      assert.equal(resultObj.rejection_reason, 'job_name_not_test');
+    });
+
+    it('exits 2 on an invalid --test-job-name', () => {
+      const taskId = 'task-jn-3';
+      const { editsFile, editsSha, patchSha, jobJsonFile, logFile } = setupPublishInputs(makePassingEdits(), taskId);
+      const outDir = path.join(fx.workRoot, 'pub_out_jn3');
+
+      const res = runCli([
+        'publish',
+        '--repo',
+        fx.cloneDir,
+        '--edits',
+        editsFile,
+        '--edits-sha256',
+        editsSha,
+        '--patch-sha256',
+        patchSha,
+        '--base-sha',
+        fx.baseSha,
+        '--task-id',
+        taskId,
+        '--run-id',
+        '101',
+        '--run-attempt',
+        '1',
+        '--test-job-json',
+        jobJsonFile,
+        '--test-log',
+        logFile,
+        '--test-job-name',
+        'test-r4',
+        '--out',
+        outDir,
+      ]);
+
+      assert.equal(res.status, 2);
+    });
   });
 });
