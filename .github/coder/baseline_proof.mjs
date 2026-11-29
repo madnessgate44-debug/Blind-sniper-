@@ -1,16 +1,28 @@
-import { runSandboxed } from './coder_sandbox.js';
+import { runSandboxed, enumerateBaseline } from './coder_sandbox.js';
 
 const sandboxImage = process.env.SANDBOX_IMAGE;
 if (!sandboxImage || !sandboxImage.trim()) {
   process.exit(2);
 }
 
+const manifest = await enumerateBaseline({
+  repoDir: process.cwd(),
+  backend: 'docker',
+  image: sandboxImage,
+  timeoutMs: 900000,
+});
+if (!manifest || !manifest.ok || !Array.isArray(manifest.ids) || manifest.ids.length === 0) {
+  process.stdout.write("BASELINE verdict=infra_error error=manifest_enumeration_failed\n");
+  process.exit(3);
+}
+process.stdout.write(`BASELINE manifest_ids=${manifest.ids.length}\n`);
 const res = await runSandboxed({
   repoDir: process.cwd(),
   backend: 'docker',
   image: sandboxImage,
   timeoutMs: 900000,
   maxLogBytes: 4000000,
+  manifestIds: manifest.ids,
 });
 
 const verdict = res?.verdict ?? 'unknown';
@@ -105,5 +117,24 @@ if (attestLines.length !== 1) {
   }
 }
 
-process.exitCode = verdict === 'pass' ? 0 : 1;
+{
+  let attestationValid = false;
+  const attestLines = Array.isArray(logLines) ? logLines.filter((line) => typeof line === 'string' && line.startsWith('BS_ATTEST ')) : [];
+  if (attestLines.length === 1) {
+    try {
+      const parsed = JSON.parse(attestLines[0].slice('BS_ATTEST '.length));
+      if (parsed && typeof parsed === 'object' && Number.isInteger(parsed.expected) && parsed.expected === manifest.ids.length) {
+        attestationValid = true;
+      }
+    } catch {
+      attestationValid = false;
+    }
+  }
+  if (verdict === 'pass' && attestationValid) {
+    process.exitCode = 0;
+  } else {
+    process.exitCode = 1;
+    process.stdout.write("BASELINE_EXPECTATION_MISMATCH\n");
+  }
+}
 
