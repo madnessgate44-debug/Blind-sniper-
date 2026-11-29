@@ -548,7 +548,21 @@ export async function handleCoderRequest(request, env, deps) {
           const code = promptRes && typeof promptRes.error === 'string' ? promptRes.error : 'prompt_error';
           return await fail(502, { ok: false, error: `model_${code}` });
         }
-        const modelRes = await safeDeps.callModel(promptRes.prompt);
+        let loopOutcome;
+        let loopFailure;
+        let loopModelRes = null;
+        if (typeof safeDeps.callModelLoop === 'function') {
+          const loopRes = await safeDeps.callModelLoop(promptRes.prompt, claimedSha);
+          loopOutcome = loopRes && typeof loopRes.outcome === 'string' ? loopRes.outcome : 'invalid';
+          if (loopRes && loopRes.ok !== true) {
+            const parts = [typeof loopRes.error === 'string' ? loopRes.error : null, typeof loopRes.reason === 'string' ? loopRes.reason : null].filter(Boolean);
+            if (parts.length > 0) loopFailure = parts.join(':').slice(0, 80);
+          }
+          if (loopRes && loopRes.ok === true && Array.isArray(loopRes.edits)) {
+            loopModelRes = { ok: true, edits: loopRes.edits };
+          }
+        }
+        const modelRes = loopModelRes || (await safeDeps.callModel(promptRes.prompt));
         if (!modelRes || !modelRes.ok) {
           const code = modelRes && typeof modelRes.error === 'string' ? modelRes.error : 'error';
           if (code === 'model_quota' || code === 'quota') {
@@ -610,6 +624,8 @@ export async function handleCoderRequest(request, env, deps) {
           summary: valRes.summary,
           edits_sha256,
           catalog_outcome: filesRes.catalogOutcome,
+          ...(loopOutcome !== undefined ? { loop_outcome: loopOutcome } : {}),
+          ...(loopFailure ? { loop_failure: loopFailure } : {}),
         });
       } catch {
         try {
