@@ -213,6 +213,7 @@ export async function callModel(input) {
     let url = '';
     let headers = {};
     let bodyObj = null;
+    let fetchOptions = { method: 'POST' };
 
     if (effectiveProvider === 'gemini') {
       url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
@@ -257,9 +258,12 @@ export async function callModel(input) {
       while (pathname.endsWith('/') && pathname.length > 1) {
         pathname = pathname.slice(0, -1);
       }
-      parsedBaseUrl.pathname = pathname;
+      if (pathname === '/') {
+        pathname = '';
+      }
+      parsedBaseUrl.pathname = pathname + '/chat/completions';
 
-      url = parsedBaseUrl.toString() + '/chat/completions';
+      url = parsedBaseUrl.toString();
       headers = {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + apiKey,
@@ -270,9 +274,12 @@ export async function callModel(input) {
         temperature: 0,
         response_format: { type: 'json_object' },
       };
+      fetchOptions.redirect = 'error';
     }
 
     const body = JSON.stringify(bodyObj);
+    fetchOptions.headers = headers;
+    fetchOptions.body = body;
 
     const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
     if (typeof doFetch !== 'function') {
@@ -303,12 +310,8 @@ export async function callModel(input) {
 
     let response;
     try {
-      response = await doFetch(url, {
-        method: 'POST',
-        headers,
-        body,
-        signal: controller.signal,
-      });
+      fetchOptions.signal = controller.signal;
+      response = await doFetch(url, fetchOptions);
     } catch (err) {
       if (timerId !== undefined) clearTimeout(timerId);
       const isAbort =
@@ -338,6 +341,10 @@ export async function callModel(input) {
       return retryAfterSec !== undefined
         ? { ok: false, error: 'model_quota', retryAfterSec }
         : { ok: false, error: 'model_quota' };
+    }
+
+    if (effectiveProvider === 'openai-compatible' && status >= 300 && status <= 399) {
+      return { ok: false, error: 'model_http_error', detail: String(status) };
     }
 
     if (status < 200 || status >= 300) {
@@ -384,8 +391,20 @@ export async function callModel(input) {
     const out = { ok: true, edits: validationResult.edits };
     if (effectiveProvider === 'gemini' && apiJson.usageMetadata !== undefined) {
       out.usage = apiJson.usageMetadata;
-    } else if (effectiveProvider === 'openai-compatible' && apiJson.usage !== undefined) {
-      out.usage = apiJson.usage;
+    } else if (effectiveProvider === 'openai-compatible' && isPlainObject(apiJson.usage)) {
+      const filteredUsage = {};
+      if (typeof apiJson.usage.prompt_tokens === 'number' && Number.isFinite(apiJson.usage.prompt_tokens)) {
+        filteredUsage.prompt_tokens = apiJson.usage.prompt_tokens;
+      }
+      if (typeof apiJson.usage.completion_tokens === 'number' && Number.isFinite(apiJson.usage.completion_tokens)) {
+        filteredUsage.completion_tokens = apiJson.usage.completion_tokens;
+      }
+      if (typeof apiJson.usage.total_tokens === 'number' && Number.isFinite(apiJson.usage.total_tokens)) {
+        filteredUsage.total_tokens = apiJson.usage.total_tokens;
+      }
+      if (Object.keys(filteredUsage).length > 0) {
+        out.usage = filteredUsage;
+      }
     }
     return out;
   } catch (err) {
