@@ -129,6 +129,62 @@ export function buildPrompt(input) {
   }
 }
 
+function validateAndParsePayload(candidateText) {
+  if (typeof candidateText !== 'string' || candidateText.trim().length === 0) {
+    return { ok: false, error: 'empty_response' };
+  }
+
+  let parsedPayload;
+  try {
+    parsedPayload = JSON.parse(candidateText);
+  } catch {
+    return { ok: false, error: 'bad_json' };
+  }
+
+  if (!isPlainObject(parsedPayload)) {
+    return { ok: false, error: 'bad_shape' };
+  }
+
+  const payloadKeys = Object.keys(parsedPayload);
+  if (payloadKeys.length !== 1 || payloadKeys[0] !== 'edits') {
+    return { ok: false, error: 'bad_shape' };
+  }
+
+  if (!Array.isArray(parsedPayload.edits) || parsedPayload.edits.length > 10) {
+    return { ok: false, error: 'bad_shape' };
+  }
+
+  const validatedEdits = [];
+  for (const item of parsedPayload.edits) {
+    if (!isPlainObject(item)) {
+      return { ok: false, error: 'bad_shape' };
+    }
+    const itemKeys = Object.keys(item);
+    if (
+      itemKeys.length !== 3 ||
+      !Object.prototype.hasOwnProperty.call(item, 'path') ||
+      !Object.prototype.hasOwnProperty.call(item, 'oldText') ||
+      !Object.prototype.hasOwnProperty.call(item, 'newText')
+    ) {
+      return { ok: false, error: 'bad_shape' };
+    }
+    if (
+      typeof item.path !== 'string' ||
+      typeof item.oldText !== 'string' ||
+      typeof item.newText !== 'string'
+    ) {
+      return { ok: false, error: 'bad_shape' };
+    }
+    validatedEdits.push({
+      path: item.path,
+      oldText: item.oldText,
+      newText: item.newText,
+    });
+  }
+
+  return { ok: true, edits: validatedEdits };
+}
+
 export async function callModel(input) {
   let apiKeyForScrub = '';
   try {
@@ -136,7 +192,7 @@ export async function callModel(input) {
       return { ok: false, error: 'bad_input' };
     }
 
-    const { apiKey, model, prompt, fetchImpl, timeoutMs } = input;
+    const { apiKey, model, prompt, fetchImpl, timeoutMs, provider, baseUrl } = input;
     apiKeyForScrub = typeof apiKey === 'string' ? apiKey : '';
 
     if (typeof apiKey !== 'string' || apiKey.trim().length === 0) {
@@ -148,6 +204,82 @@ export async function callModel(input) {
     if (typeof prompt !== 'string' || prompt.length === 0) {
       return { ok: false, error: 'bad_input' };
     }
+
+    const effectiveProvider = provider === undefined ? 'gemini' : provider;
+    if (effectiveProvider !== 'gemini' && effectiveProvider !== 'openai-compatible') {
+      return { ok: false, error: 'bad_input' };
+    }
+
+    let url = '';
+    let headers = {};
+    let bodyObj = null;
+    let fetchOptions = { method: 'POST' };
+
+    if (effectiveProvider === 'gemini') {
+      url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      headers = {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      };
+      bodyObj = {
+        contents: [
+          {
+            parts: [{ text: prompt }],
+          },
+        ],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0,
+        },
+      };
+    } else {
+      if (typeof baseUrl !== 'string') {
+        return { ok: false, error: 'bad_input' };
+      }
+      let parsedBaseUrl;
+      try {
+        parsedBaseUrl = new URL(baseUrl);
+      } catch {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      if (
+        parsedBaseUrl.protocol !== 'https:' ||
+        parsedBaseUrl.username !== '' ||
+        parsedBaseUrl.password !== '' ||
+        parsedBaseUrl.search !== '' ||
+        parsedBaseUrl.hash !== '' ||
+        !parsedBaseUrl.hostname
+      ) {
+        return { ok: false, error: 'bad_input' };
+      }
+
+      let pathname = parsedBaseUrl.pathname;
+      while (pathname.endsWith('/') && pathname.length > 1) {
+        pathname = pathname.slice(0, -1);
+      }
+      if (pathname === '/') {
+        pathname = '';
+      }
+      parsedBaseUrl.pathname = pathname + '/chat/completions';
+
+      url = parsedBaseUrl.toString();
+      headers = {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + apiKey,
+      };
+      bodyObj = {
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0,
+        response_format: { type: 'json_object' },
+      };
+      fetchOptions.redirect = 'manual';
+    }
+
+    const body = JSON.stringify(bodyObj);
+    fetchOptions.headers = headers;
+    fetchOptions.body = body;
 
     const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
     if (typeof doFetch !== 'function') {
@@ -165,19 +297,6 @@ export async function callModel(input) {
       return { ok: false, error: 'bad_input' };
     }
 
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const body = JSON.stringify({
-      contents: [
-        {
-          parts: [{ text: prompt }],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0,
-      },
-    });
-
     const controller = new AbortController();
     let timerId;
     let timedOut = false;
@@ -191,15 +310,8 @@ export async function callModel(input) {
 
     let response;
     try {
-      response = await doFetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body,
-        signal: controller.signal,
-      });
+      fetchOptions.signal = controller.signal;
+      response = await doFetch(url, fetchOptions);
     } catch (err) {
       if (timerId !== undefined) clearTimeout(timerId);
       const isAbort =
@@ -209,7 +321,8 @@ export async function callModel(input) {
       if (isAbort) {
         return { ok: false, error: 'timeout' };
       }
-      return { ok: false, error: 'network_error' };
+      const safeDetail = scrubKey(err && err.message ? String(err.message) : '', apiKeyForScrub);
+      return safeDetail ? { ok: false, error: 'network_error', detail: safeDetail } : { ok: false, error: 'network_error' };
     } finally {
       if (timerId !== undefined) clearTimeout(timerId);
     }
@@ -230,6 +343,10 @@ export async function callModel(input) {
         : { ok: false, error: 'model_quota' };
     }
 
+    if (effectiveProvider === 'openai-compatible' && status >= 300 && status <= 399) {
+      return { ok: false, error: 'model_http_error', detail: String(status) };
+    }
+
     if (status < 200 || status >= 300) {
       return { ok: false, error: 'model_http_error', detail: String(status) };
     }
@@ -241,73 +358,53 @@ export async function callModel(input) {
       return { ok: false, error: 'bad_json' };
     }
 
-    const candidateText =
-      apiJson &&
-      Array.isArray(apiJson.candidates) &&
-      apiJson.candidates.length > 0 &&
-      apiJson.candidates[0] &&
-      apiJson.candidates[0].content &&
-      Array.isArray(apiJson.candidates[0].content.parts) &&
-      apiJson.candidates[0].content.parts.length > 0 &&
-      typeof apiJson.candidates[0].content.parts[0].text === 'string'
-        ? apiJson.candidates[0].content.parts[0].text
-        : null;
-
-    if (candidateText === null || candidateText.trim().length === 0) {
-      return { ok: false, error: 'empty_response' };
+    let candidateText = null;
+    if (effectiveProvider === 'gemini') {
+      candidateText =
+        apiJson &&
+        Array.isArray(apiJson.candidates) &&
+        apiJson.candidates.length > 0 &&
+        apiJson.candidates[0] &&
+        apiJson.candidates[0].content &&
+        Array.isArray(apiJson.candidates[0].content.parts) &&
+        apiJson.candidates[0].content.parts.length > 0 &&
+        typeof apiJson.candidates[0].content.parts[0].text === 'string'
+          ? apiJson.candidates[0].content.parts[0].text
+          : null;
+    } else {
+      candidateText =
+        apiJson &&
+        Array.isArray(apiJson.choices) &&
+        apiJson.choices.length > 0 &&
+        apiJson.choices[0] &&
+        apiJson.choices[0].message &&
+        typeof apiJson.choices[0].message.content === 'string'
+          ? apiJson.choices[0].message.content
+          : null;
     }
 
-    let parsedPayload;
-    try {
-      parsedPayload = JSON.parse(candidateText);
-    } catch {
-      return { ok: false, error: 'bad_json' };
+    const validationResult = validateAndParsePayload(candidateText);
+    if (!validationResult.ok) {
+      return validationResult;
     }
 
-    if (!isPlainObject(parsedPayload)) {
-      return { ok: false, error: 'bad_shape' };
-    }
-
-    const payloadKeys = Object.keys(parsedPayload);
-    if (payloadKeys.length !== 1 || payloadKeys[0] !== 'edits') {
-      return { ok: false, error: 'bad_shape' };
-    }
-
-    if (!Array.isArray(parsedPayload.edits) || parsedPayload.edits.length > 10) {
-      return { ok: false, error: 'bad_shape' };
-    }
-
-    const validatedEdits = [];
-    for (const item of parsedPayload.edits) {
-      if (!isPlainObject(item)) {
-        return { ok: false, error: 'bad_shape' };
-      }
-      const itemKeys = Object.keys(item);
-      if (
-        itemKeys.length !== 3 ||
-        !Object.prototype.hasOwnProperty.call(item, 'path') ||
-        !Object.prototype.hasOwnProperty.call(item, 'oldText') ||
-        !Object.prototype.hasOwnProperty.call(item, 'newText')
-      ) {
-        return { ok: false, error: 'bad_shape' };
-      }
-      if (
-        typeof item.path !== 'string' ||
-        typeof item.oldText !== 'string' ||
-        typeof item.newText !== 'string'
-      ) {
-        return { ok: false, error: 'bad_shape' };
-      }
-      validatedEdits.push({
-        path: item.path,
-        oldText: item.oldText,
-        newText: item.newText,
-      });
-    }
-
-    const out = { ok: true, edits: validatedEdits };
-    if (apiJson.usageMetadata !== undefined) {
+    const out = { ok: true, edits: validationResult.edits };
+    if (effectiveProvider === 'gemini' && apiJson.usageMetadata !== undefined) {
       out.usage = apiJson.usageMetadata;
+    } else if (effectiveProvider === 'openai-compatible' && isPlainObject(apiJson.usage)) {
+      const filteredUsage = {};
+      if (typeof apiJson.usage.prompt_tokens === 'number' && Number.isFinite(apiJson.usage.prompt_tokens)) {
+        filteredUsage.prompt_tokens = apiJson.usage.prompt_tokens;
+      }
+      if (typeof apiJson.usage.completion_tokens === 'number' && Number.isFinite(apiJson.usage.completion_tokens)) {
+        filteredUsage.completion_tokens = apiJson.usage.completion_tokens;
+      }
+      if (typeof apiJson.usage.total_tokens === 'number' && Number.isFinite(apiJson.usage.total_tokens)) {
+        filteredUsage.total_tokens = apiJson.usage.total_tokens;
+      }
+      if (Object.keys(filteredUsage).length > 0) {
+        out.usage = filteredUsage;
+      }
     }
     return out;
   } catch (err) {
