@@ -26,6 +26,10 @@ _PATTERNS = (
     re.compile(r"AQ\.[A-Za-z0-9_\-]{40,}"),
     re.compile(r"https://[^\s/@:]+:[^\s/@]+@", re.IGNORECASE),
     re.compile(r"(?i)\b(bearer|token|api[_-]?key|secret|password)\b\s*[:=]\s*[A-Za-z0-9._\-]{12,}"),
+    re.compile(r"(?i)(?:Authorization:\s*)?Bearer\s+[A-Za-z0-9._\-~+/=]{12,}"), # Bearer tokens
+    re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"), # Slack tokens
+    re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}"), # AWS Access Key IDs
+    re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), # JWTs
 )
 
 
