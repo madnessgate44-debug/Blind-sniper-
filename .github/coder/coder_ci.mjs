@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { applyEditsInTree, buildArtifacts, checkPatchPaths } from './coder_runner.js';
 import { runSandboxed, enumerateBaseline, sandboxPolicyHash } from './coder_sandbox.js';
+import { exitAfterFlush } from './exit_flush.mjs';
+import { formatCleanupLine } from './cleanup_line.mjs';
 import { buildTestSummary, readTestSummary, redactSecrets } from './test_summary.js';
 import { buildPrBody } from './pr_body.mjs';
 
@@ -359,7 +361,7 @@ async function handleTest(args) {
     fs.writeFileSync(path.join(outDir, 'test_verdict.txt'), 'infra_error\n', 'utf8');
     fs.writeFileSync(path.join(outDir, 'test.log'), baseline && typeof baseline.log === 'string' ? baseline.log : '', 'utf8');
     process.stderr.write('Baseline enumeration failed\n');
-    process.exit(9);
+    return await exitAfterFlush(9);
   }
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -397,22 +399,26 @@ async function handleTest(args) {
       log: summaryLog,
     }), null, 2) + '\n', 'utf8');
   const token = crypto.randomBytes(16).toString('hex');
+  process.stdout.write(`SANDBOX_RESULT verdict=${verdict} verdict_before_cleanup=${sandboxRes && sandboxRes.verdict_before_cleanup !== undefined ? sandboxRes.verdict_before_cleanup : 'none'} attested=${Boolean(sandboxRes && sandboxRes.attested)} tests_ran=${sandboxRes && typeof sandboxRes.tests_ran === 'number' ? sandboxRes.tests_ran : 0} exit_code=${sandboxRes && typeof sandboxRes.exit_code === 'number' ? sandboxRes.exit_code : 'null'} cleanup_failed=${Boolean(sandboxRes && sandboxRes.cleanup_failed)}\n`);
+  if (sandboxRes && sandboxRes.cleanup) {
+    process.stdout.write(formatCleanupLine(sandboxRes.cleanup) + '\n');
+  }
   process.stdout.write(`::stop-commands::${token}\n`);
   if (sanitizedLog.length > 0) {
     process.stdout.write(sanitizedLog.endsWith('\n') ? sanitizedLog : `${sanitizedLog}\n`);
   }
+  if (failureDigest.length > 0) {
+    process.stdout.write(redactSecrets(failureDigest) + '\n');
+  }
   process.stdout.write(`::${token}::\n`);
 
-  if (sandboxRes && sandboxRes.cleanup) {
-    process.stdout.write(`SANDBOX_CLEANUP gone=${Boolean(sandboxRes.cleanup.gone)} attempts=${Number(sandboxRes.cleanup.attempts) || 0}\n`);
-  }
   if (verdict === 'pass') {
-    process.exit(0);
+    return await exitAfterFlush(0);
   }
   if (verdict === 'fail' || verdict === 'timeout' || verdict === 'no_tests') {
-    process.exit(1);
+    return await exitAfterFlush(1);
   }
-  process.exit(9);
+  return await exitAfterFlush(9);
 }
 
 async function handlePublish(args) {
