@@ -51,6 +51,36 @@ class TextToolCallParserTests(unittest.TestCase):
     def test_bare_json_tool_call_accepted(self) -> None:
         self.assertEqual(len(self._parse('{"name": "repo.write_file", "arguments": {"path": "a", "content": "b"}}')), 1)
 
+    def test_prose_wrapped_fenced_and_tag_tool_calls_accepted(self) -> None:
+        samples = [
+            'I will read it.\n```json\n{"name": "repo.read_file", "arguments": {"path": "a.py"}}\n```\nDone.',
+            'Plan.\n<tools>\n{"name": "repo.read_file", "arguments": {"path": "a.py"}}\n</tools>',
+            '<tool_call>{"name": "repo.write_file", "arguments": {"path": "a", "content": "b"}}</tool_call>',
+        ]
+        for sample in samples:
+            calls = self._parse(sample)
+            self.assertEqual(len(calls), 1)
+            self.assertIn(calls[0]["function"]["name"], self.ALLOW)
+
+    def test_prose_wrapped_blocks_still_validated(self) -> None:
+        bad_samples = [
+            '```json\n{"name": "shell.run", "arguments": {}}\n```',
+            '<tools>\n{"name": "repo.read_file", "arguments": {}, "extra": 1}\n</tools>',
+            '<tool_call>{"name": "repo.read_file", "arguments": "path"}</tool_call>',
+            '```json\nnot json\n```',
+            'text <tools>not json</tools>',
+        ]
+        for sample in bad_samples:
+            self.assertEqual(self._parse(sample), [], sample)
+        
+        two_blocks = (
+            '<tools>{"name": "repo.read_file", "arguments": {"path": "a.py"}}</tools> '
+            '<tool_call>{"name": "repo.write_file", "arguments": {"path": "b.py"}}</tool_call>'
+        )
+        calls = self._parse(two_blocks)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["function"]["name"], "repo.read_file")
+
     def test_rejects_unlisted_tool_extra_keys_prose_and_bad_args(self) -> None:
         for content in (
             '{"name": "shell.run", "arguments": {}}',
