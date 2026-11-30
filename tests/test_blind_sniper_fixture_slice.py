@@ -1,21 +1,30 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import http.server
+import io
 import json
 import os
 import socketserver
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+
+EXT_REPO_PINNED_URL = "https://codeload.github.com/kjd/idna/tar.gz/2c0ef1ea01f778c40244000eee1a17a3813d9538"
+EXT_REPO_PINNED_SHA256 = "67a33fc3938dd48d8f47ec68b225b82a9a8ecf70b1aa5634bc7f58088448f7e9"
+EXT_REPO_BUGGY_FROM = "if left <= int_ < right:"
+EXT_REPO_BUGGY_TO = "if left < int_ < right:"
 
 from blind_sniper_daemon import BlindSniperDaemon, PrivateTaskStore
 from blind_sniper_ledger import TaskLedger
@@ -269,6 +278,69 @@ def _run_fixture_unittest(workspace_root: Path) -> subprocess.CompletedProcess[s
         text=True,
         check=False,
     )
+
+
+def _build_mini_repo_tarball() -> bytes:
+    bio = io.BytesIO()
+    with gzip.GzipFile(fileobj=bio, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tar:
+            def add_str(name: str, content: str) -> None:
+                data = content.encode("utf-8")
+                info = tarfile.TarInfo(name=name)
+                info.size = len(data)
+                info.mtime = 0
+                tar.addfile(info, io.BytesIO(data))
+
+            add_str("pkg/__init__.py", "")
+            add_str(
+                "pkg/ranges.py",
+                "def contains(ranges, x):\n    return any(lo <= x < hi for lo, hi in ranges)\n",
+            )
+            add_str("tests/__init__.py", "")
+            add_str(
+                "tests/test_ranges.py",
+                "import unittest\n"
+                "from pkg.ranges import contains\n\n"
+                "class RangeTests(unittest.TestCase):\n"
+                "    def test_contains(self):\n"
+                "        self.assertTrue(contains([(1, 5)], 1))\n"
+                "        self.assertTrue(contains([(1, 5)], 4))\n"
+                "        self.assertFalse(contains([(1, 5)], 5))\n",
+            )
+    return bio.getvalue()
+
+
+def _seed_bug(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    count = text.count(old)
+    if count != 1:
+        raise ValueError(f"Expected old text to occur exactly once, found {count}")
+    replaced = text.replace(old, new, 1)
+    path.write_text(replaced, encoding="utf-8")
+    if len(replaced.encode("utf-8")) == len(text.encode("utf-8")):
+        raise ValueError("Seeded bug did not change byte length")
+
+
+def _extract_ext_repo(tarball_bytes: bytes, workspace_root: Path) -> Path:
+    ext_repo = workspace_root / "ext_repo"
+    ext_repo.mkdir(parents=True, exist_ok=True)
+    bio = io.BytesIO(tarball_bytes)
+    with tarfile.open(fileobj=bio, mode="r:gz") as tar:
+        members = tar.getmembers()
+        prefix = ""
+        if members:
+            first_name = members[0].name.split("/")[0]
+            if first_name and all(m.name == first_name or m.name.startswith(first_name + "/") for m in members):
+                prefix = first_name + "/"
+        for member in members:
+            target_name = member.name
+            if prefix and target_name.startswith(prefix):
+                target_name = target_name[len(prefix):]
+            if not target_name:
+                continue
+            member.name = target_name
+            tar.extract(member, path=ext_repo, set_attrs=False)
+    return ext_repo
 
 
 class BlindSniperFixtureSliceTests(unittest.TestCase):
@@ -715,6 +787,107 @@ class BlindSniperFixtureSliceTests(unittest.TestCase):
         self.assertEqual(diagnostics[-1]["status"], "PASS")
         self.assertGreaterEqual(summary["tool_receipts_count"], 4)
 
+    def test_ext_repo_fetch_pin_repair_scripted(self) -> None:
+        tarball_bytes = _build_mini_repo_tarball()
+        computed_sha = hashlib.sha256(tarball_bytes).hexdigest()
+
+        class TarHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/ext.tgz":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.send_header("Content-Length", str(len(tarball_bytes)))
+                    self.end_headers()
+                    self.wfile.write(tarball_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server = _ThreadingHTTPServer(("127.0.0.1", 0), TarHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{port}/ext.tgz"
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                fetched_bytes = resp.read()
+            fetched_sha = hashlib.sha256(fetched_bytes).hexdigest()
+            self.assertEqual(fetched_sha, computed_sha)
+
+            ws = self.workspace_root
+            _extract_ext_repo(fetched_bytes, ws)
+
+            ranges_path = ws / "ext_repo" / "pkg" / "ranges.py"
+            _seed_bug(ranges_path, "lo <= x < hi", "lo < x < hi")
+
+            sub_res = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "ext_repo/tests", "-t", "ext_repo", "-p", "test_*.py"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(sub_res.returncode, 0)
+
+            fixed_content = "def contains(ranges, x):\n    return any(lo <= x < hi for lo, hi in ranges)\n"
+            provider = ScriptedProvider(
+                [
+                    _assistant_tool_reply(
+                        [_make_tool_call("c1", "repo.write_file", {"path": "ext_repo/pkg/ranges.py", "content": fixed_content})]
+                    ),
+                    _assistant_tool_reply(
+                        [_make_tool_call("c2", "verification.run", {"command_id": "ext-repo-tests"})]
+                    ),
+                    _assistant_text_reply("Fixed external repo bug and verified ext-repo-tests pass."),
+                ]
+            )
+            provider_base_url = self._register_server(provider)
+
+            store, _, queue, runtime, _, worker, daemon = build_stack(self.state_dir, ws, provider_base_url)
+            daemon.host_policy["allowed_paths"] = ("ext_repo/pkg/ranges.py",)
+
+            task_id = "ext-repo-task-001"
+            task_doc = {
+                "task_id": task_id,
+                "agent_id": "builder",
+                "objective": "Fix ext_repo/pkg/ranges.py and verify with ext-repo-tests",
+                "payload": {"target": "ext_repo/pkg/ranges.py"},
+                "require_tool_use": True,
+            }
+            task_path = store.task_dir / f"{task_id}.json"
+            task_path.write_text(json.dumps(task_doc), encoding="utf-8")
+            os.chmod(task_path, 0o600)
+
+            daemon.run_once()
+
+            status_info = queue.status(task_id)
+            self.assertIsNotNone(status_info)
+            self.assertEqual(status_info["status"], "COMPLETED")
+
+            summary = _summarize_first_receipt(store.receipt_dir)
+            self.assertEqual(summary["task_receipt_status"], "PASS")
+
+            sub_res_after = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "ext_repo/tests", "-t", "ext_repo", "-p", "test_*.py"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(sub_res_after.returncode, 0, msg=sub_res_after.stdout + sub_res_after.stderr)
+
+            diags = summary["verification_diagnostics"]
+            self.assertGreaterEqual(len(diags), 1)
+            self.assertEqual(diags[-1]["command_id"], "ext-repo-tests")
+            self.assertEqual(diags[-1]["status"], "PASS")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
 
 @unittest.skipUnless(
     bool(os.environ.get("BLIND_SNIPER_SLICE_LIVE_BASE_URL"))
@@ -852,6 +1025,90 @@ class BlindSniperLiveEndpointSliceTests(unittest.TestCase):
             if os.environ.get("BLIND_SNIPER_SLICE_LIVE_REQUIRE_PASS") == "1":
                 self.assertTrue(summary["tests_passed"], summary)
                 self.assertEqual(summary["task_receipt_status"], "PASS", summary)
+                diags = rc_summary["verification_diagnostics"]
+                self.assertGreaterEqual(len(diags), 1, summary)
+                self.assertEqual(diags[-1].get("status"), "PASS", summary)
+
+    def test_live_endpoint_ext_repo_repair(self) -> None:
+        live_url = os.environ["BLIND_SNIPER_SLICE_LIVE_BASE_URL"]
+        live_model = os.environ["BLIND_SNIPER_SLICE_LIVE_MODEL"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "workspace"
+            st = root / "state"
+            st.mkdir(parents=True, exist_ok=True)
+            os.chmod(st, 0o700)
+
+            (ws / "chatgpt-home" / "runtime").mkdir(parents=True, exist_ok=True)
+            (ws / "chatgpt-home" / "runtime" / "agents.json").write_text(
+                json.dumps({"agents": [{"id": "builder"}]}), encoding="utf-8"
+            )
+
+            with urllib.request.urlopen(EXT_REPO_PINNED_URL, timeout=120) as resp:
+                archive_bytes = resp.read()
+            fetched_sha = hashlib.sha256(archive_bytes).hexdigest()
+            self.assertEqual(fetched_sha, EXT_REPO_PINNED_SHA256)
+
+            _extract_ext_repo(archive_bytes, ws)
+
+            hypothesis_test = ws / "ext_repo" / "tests" / "test_idna_properties.py"
+            if hypothesis_test.exists():
+                hypothesis_test.unlink()
+
+            intranges_path = ws / "ext_repo" / "idna" / "intranges.py"
+            _seed_bug(intranges_path, EXT_REPO_BUGGY_FROM, EXT_REPO_BUGGY_TO)
+
+            store, _, queue, runtime, _, worker, daemon = build_stack(st, ws, live_url, worker_timeout_seconds=600)
+            worker.invoker = NativeModelInvoker(
+                base_url=live_url, model=live_model, tool_runtime=runtime
+            )
+            daemon.host_policy["allowed_paths"] = ("ext_repo/idna/intranges.py",)
+
+            task_id = "live-task-003"
+            task_text = (
+                "The vendored idna package under ext_repo/ has failing unit tests. "
+                "Run verification.run with command_id ext-repo-tests to see the failures. "
+                "Read ext_repo/idna/intranges.py, find the bug, fix it with repo.write_file, "
+                "and verify again with ext-repo-tests. Repeat until all tests pass. "
+                "Only modify files under ext_repo/idna/."
+            )
+            _write_task_file(store.task_dir, task_id, task_text, require_tool_use=True)
+            daemon.run_once()
+
+            sub_res = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "ext_repo/tests", "-t", "ext_repo", "-p", "test_*.py"],
+                cwd=str(ws),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            tests_passed = (sub_res.returncode == 0)
+            rc_summary = _summarize_first_receipt(store.receipt_dir)
+
+            q_status = queue.status(task_id)
+            queue_status = q_status.get("status") if q_status else None
+            summary = {
+                "status": queue_status,
+                "queue_status": queue_status,
+                "task_receipt_status": rc_summary["task_receipt_status"],
+                "tests_passed": tests_passed,
+                "tool_receipts_count": rc_summary["tool_receipts_count"],
+                "receipt_trace": rc_summary["receipt_trace"],
+                "round_trace": rc_summary["round_trace"],
+                "verification_diagnostics": rc_summary["verification_diagnostics"],
+                "receipt_error": rc_summary["receipt_error"],
+                "model_output_excerpt": rc_summary["receipt_excerpt"],
+                "fixture_repo": "kjd/idna",
+                "fixture_commit": "2c0ef1ea01f778c40244000eee1a17a3813d9538",
+                "fixture_archive_sha256": EXT_REPO_PINNED_SHA256,
+            }
+            print(json.dumps(summary))
+            out = os.environ.get("BLIND_SNIPER_SLICE_LIVE_SUMMARY_PATH")
+            if out:
+                Path(out).write_text(json.dumps(summary), encoding="utf-8")
+            if os.environ.get("BLIND_SNIPER_SLICE_LIVE_REQUIRE_PASS") == "1":
+                self.assertTrue(tests_passed, summary)
+                self.assertEqual(rc_summary["task_receipt_status"], "PASS", summary)
                 diags = rc_summary["verification_diagnostics"]
                 self.assertGreaterEqual(len(diags), 1, summary)
                 self.assertEqual(diags[-1].get("status"), "PASS", summary)
