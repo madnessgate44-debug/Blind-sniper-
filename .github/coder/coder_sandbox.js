@@ -16,10 +16,374 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_IMAGE_RE = /^(?:[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@)?sha256:[0-9a-f]{64}$/;
 const SANDBOX_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+const NL = String.fromCharCode(10);
+
+function byteSafeTail(str, maxBytes) {
+  const buf = Buffer.from(str, 'utf8');
+  if (buf.length <= maxBytes) {
+    return str;
+  }
+  let sub = buf.subarray(buf.length - maxBytes);
+  let start = 0;
+  while (start < sub.length && (sub[start] & 0xc0) === 0x80) {
+    start++;
+  }
+  sub = sub.subarray(start);
+  let res = sub.toString('utf8');
+  if (res.includes('\ufffd') && !str.includes('\ufffd')) {
+    let altStart = start;
+    while (altStart < buf.length - maxBytes + 10 && altStart < sub.length) {
+      altStart++;
+      let candidate = sub.subarray(altStart);
+      if ((candidate[0] & 0xc0) !== 0x80) {
+        let candStr = candidate.toString('utf8');
+        if (!candStr.includes('\ufffd')) {
+          res = candStr;
+          break;
+        }
+      }
+    }
+  }
+  return res;
+}
+
+export function createFailureCollector(maxBlocks = 40, maxBlockBytes = 1400) {
+  const decoder = new StringDecoder('utf8');
+  let pending = '';
+  let pendingTrimmed = false;
+  let blocks = [];
+  let omitted = 0;
+  let omittedIds = [];
+  let currentId = null;
+  let currentOpeningLine = null;
+  let currentBodyLines = [];
+  let currentBodyBytes = 0;
+  const maxPendingChars = maxBlockBytes * 4;
+
+  const processLine = (line) => {
+    if (pendingTrimmed) {
+      line = '[... start of line omitted ...]' + line;
+      pendingTrimmed = false;
+    }
+    const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
+    if (trimmed.startsWith('== ') && trimmed.endsWith(' ==') && trimmed.length > 7) {
+      if (currentId !== null) {
+        commitBlock(false);
+      }
+      currentId = trimmed.slice(3, -3);
+      currentOpeningLine = line;
+      currentBodyLines = [];
+      currentBodyBytes = 0;
+      return;
+    }
+    if (trimmed.startsWith('-- ') && trimmed.includes(': ') && trimmed.endsWith(' --') && currentId !== null) {
+      const closingLine = line;
+      const middle = trimmed.slice(3, -3);
+      const lastColon = middle.lastIndexOf(': ');
+      const outcome = middle.slice(lastColon + 2).trim().toLowerCase();
+      const blockId = currentId;
+      const openingLine = currentOpeningLine;
+      const bodyLines = currentBodyLines;
+      const bodyBytes = currentBodyBytes;
+      currentId = null;
+      currentOpeningLine = null;
+      currentBodyLines = [];
+      currentBodyBytes = 0;
+
+      if (outcome !== 'ok' && outcome !== 'skipped') {
+        const isFailing = true;
+        formatAndStoreBlock(blockId, openingLine, closingLine, bodyLines, bodyBytes, isFailing);
+      }
+      return;
+    }
+    if (currentId !== null) {
+      let processedLine = line;
+      if (Buffer.byteLength(processedLine, 'utf8') > maxBlockBytes) {
+        processedLine = '[... start of line omitted ...]' + byteSafeTail(processedLine, maxBlockBytes - 200);
+      }
+      currentBodyLines.push(processedLine);
+      currentBodyBytes += Buffer.byteLength(processedLine, 'utf8') + 1;
+      while (currentBodyBytes > maxBlockBytes && currentBodyLines.length > 0) {
+        const removed = currentBodyLines.shift();
+        currentBodyBytes -= Buffer.byteLength(removed, 'utf8') + 1;
+      }
+    }
+  };
+
+  const formatAndStoreBlock = (blockId, openingLine, closingLine, bodyLines, bodyBytes, isFailing) => {
+    void bodyBytes;
+    const omMarker = '[... earlier output of this test omitted ...]';
+    const omBytes = Buffer.byteLength(omMarker, 'utf8') + 1;
+    const opBytes = Buffer.byteLength(openingLine, 'utf8') + 1;
+    const clBytes = Buffer.byteLength(closingLine, 'utf8') + 1;
+    const overhead = opBytes + clBytes;
+
+    let selectedLines = [];
+    let selectedBytes = 0;
+    let omittedEarlier = false;
+
+    for (let i = bodyLines.length - 1; i >= 0; i--) {
+      let l = bodyLines[i];
+      let lBytes = Buffer.byteLength(l, 'utf8') + 1;
+      if (overhead + selectedBytes + lBytes <= maxBlockBytes) {
+        selectedLines.unshift(l);
+        selectedBytes += lBytes;
+      } else {
+        if (i === bodyLines.length - 1 && selectedLines.length === 0) {
+          let allowedBodyBudget = maxBlockBytes - overhead;
+          if (allowedBodyBudget > 0) {
+            l = '[... start of line omitted ...]' + byteSafeTail(l, allowedBodyBudget - 32);
+            lBytes = Buffer.byteLength(l, 'utf8') + 1;
+            if (overhead + selectedBytes + lBytes <= maxBlockBytes) {
+              selectedLines.unshift(l);
+              selectedBytes += lBytes;
+              omittedEarlier = true;
+              break;
+            }
+          }
+        }
+        omittedEarlier = true;
+        break;
+      }
+    }
+
+    if (omittedEarlier) {
+      while (selectedLines.length > 0 && overhead + selectedBytes + omBytes > maxBlockBytes) {
+        const dropped = selectedLines.shift();
+        selectedBytes -= Buffer.byteLength(dropped, 'utf8') + 1;
+      }
+      selectedBytes += omBytes;
+    }
+
+    let bodyStr = '';
+    if (omittedEarlier) {
+      bodyStr = omMarker + NL + selectedLines.join(NL);
+    } else {
+      bodyStr = selectedLines.join(NL);
+    }
+
+    let blockText = openingLine + (bodyStr.length > 0 ? NL + bodyStr : '') + (closingLine.length > 0 ? NL + closingLine : '');
+    if (Buffer.byteLength(blockText, 'utf8') > maxBlockBytes) {
+      let tailBytes = clBytes;
+      let fitLines = [];
+      for (let i = selectedLines.length - 1; i >= 0; i--) {
+        const l = selectedLines[i];
+        const lb = Buffer.byteLength(l, 'utf8') + 1;
+        if (tailBytes + lb <= maxBlockBytes) {
+          fitLines.unshift(l);
+          tailBytes += lb;
+        } else {
+          break;
+        }
+      }
+      blockText = fitLines.join(NL) + (fitLines.length > 0 ? NL : '') + closingLine;
+      if (Buffer.byteLength(blockText, 'utf8') > maxBlockBytes) {
+        let rawClose = closingLine;
+        while (Buffer.byteLength(rawClose, 'utf8') > maxBlockBytes && rawClose.length > 0) {
+          rawClose = rawClose.slice(1);
+        }
+        blockText = rawClose;
+      }
+    }
+
+    blockText = blockText.toWellFormed();
+
+    if (blocks.length < maxBlocks) {
+      blocks.push({ id: blockId, text: blockText });
+    } else {
+      omitted++;
+      if (omittedIds.length < 20) {
+        omittedIds.push(blockId);
+      }
+    }
+  };
+
+  const commitBlock = (force) => {
+    void force;
+    currentId = null;
+    currentOpeningLine = null;
+    currentBodyLines = [];
+    currentBodyBytes = 0;
+  };
+
+  return {
+    write(chunk) {
+      const decoded = Buffer.isBuffer(chunk) ? decoder.write(chunk) : decoder.write(Buffer.from(String(chunk)));
+      let text = pending + decoded;
+      let start = 0;
+      let idx = text.indexOf('\n', start);
+      while (idx !== -1) {
+        const line = text.slice(start, idx);
+        processLine(line);
+        start = idx + 1;
+        idx = text.indexOf('\n', start);
+      }
+      pending = text.slice(start);
+      if (pending.length > maxPendingChars) {
+        pending = pending.slice(pending.length - maxPendingChars);
+        pendingTrimmed = true;
+      }
+    },
+    finish() {
+      const tail = decoder.end();
+      let text = pending + tail;
+      pending = '';
+      let start = 0;
+      let idx = text.indexOf('\n', start);
+      while (idx !== -1) {
+        const line = text.slice(start, idx);
+        processLine(line);
+        start = idx + 1;
+        idx = text.indexOf('\n', start);
+      }
+      const lastPart = text.slice(start);
+      if (lastPart.length > 0) {
+        processLine(lastPart);
+      }
+      return {
+        blocks,
+        omitted,
+        omittedIds,
+      };
+    },
+    pendingChars() {
+      return pending.length;
+    },
+  };
+}
+
+export function extractFailureBlocks(rawLog) {
+  const collector = createFailureCollector();
+  collector.write(rawLog);
+  return collector.finish();
+}
+
+export function appendFailureBlocks(rawLog, sanitizedLog, maxFailureBytes = 2900, collected = null) {
+  const data = collected !== null ? collected : extractFailureBlocks(rawLog);
+  const { blocks, omitted, omittedIds } = data;
+  if (blocks.length === 0 && omitted === 0) {
+    return sanitizedLog;
+  }
+
+  const header = NL + '[failing tests from full log]' + NL;
+  const headerBytes = Buffer.byteLength(header, 'utf8');
+  const remainingBudget = maxFailureBytes - headerBytes;
+  if (remainingBudget <= 0) {
+    return sanitizedLog;
+  }
+
+  let totalCount = blocks.length + omitted;
+  let idsList = blocks.map((b) => b.id).concat(omittedIds);
+  let targetIds = idsList.slice(0, 10);
+  let nVal = totalCount;
+  let omLine = '[omitted ' + nVal + ' more failing tests: ' + targetIds.join(', ') + ']';
+  let omLineBytes = Buffer.byteLength(omLine, 'utf8') + 1;
+
+  let section = '';
+  let sectionBytes = 0;
+  let includedBlocksCount = 0;
+
+  for (let i = 0; i < blocks.length; i++) {
+    const bText = blocks[i].text;
+    const bBytes = Buffer.byteLength(bText, 'utf8') + (sectionBytes > 0 ? 1 : 0);
+    const needsOmLine = (i < blocks.length - 1 || omitted > 0);
+    const extraNeeded = needsOmLine ? omLineBytes : 0;
+
+    if (sectionBytes + bBytes + extraNeeded <= remainingBudget) {
+      if (sectionBytes > 0) {
+        section += NL;
+        sectionBytes += 1;
+      }
+      section += bText;
+      sectionBytes += Buffer.byteLength(bText, 'utf8');
+      includedBlocksCount++;
+    } else {
+      break;
+    }
+  }
+
+  let finalNeedsOm = (includedBlocksCount < blocks.length || omitted > 0);
+  if (finalNeedsOm) {
+    let actualN = (blocks.length - includedBlocksCount) + omitted;
+    let actualIds = [];
+    for (let i = includedBlocksCount; i < blocks.length; i++) {
+      actualIds.push(blocks[i].id);
+    }
+    for (let id of omittedIds) {
+      if (actualIds.length < 10) {
+        actualIds.push(id);
+      }
+    }
+    omLine = '[omitted ' + actualN + ' more failing tests: ' + actualIds.slice(0, 10).join(', ') + ']';
+    omLineBytes = Buffer.byteLength(omLine, 'utf8') + 1;
+
+    if (sectionBytes > 0 && sectionBytes + omLineBytes > remainingBudget) {
+      while (includedBlocksCount > 0 && sectionBytes + omLineBytes > remainingBudget) {
+        includedBlocksCount--;
+        let lastNL = section.lastIndexOf(NL);
+        if (lastNL !== -1) {
+          section = section.slice(0, lastNL);
+          sectionBytes = Buffer.byteLength(section, 'utf8');
+        } else {
+          section = '';
+          sectionBytes = 0;
+        }
+      }
+    }
+
+    if (includedBlocksCount === 0 && sectionBytes === 0 && omLineBytes <= remainingBudget) {
+      section = omLine;
+      sectionBytes = omLineBytes;
+    } else if (includedBlocksCount > 0 && omLineBytes + 1 + sectionBytes <= remainingBudget) {
+      section += NL + omLine;
+      sectionBytes += 1 + omLineBytes;
+    } else if (includedBlocksCount === 0 && blocks.length > 0) {
+      let bText = blocks[0].text;
+      let fitClose = bText;
+      while (Buffer.byteLength(fitClose, 'utf8') > remainingBudget && fitClose.length > 0) {
+        fitClose = fitClose.slice(1);
+      }
+      section = fitClose;
+      sectionBytes = Buffer.byteLength(section, 'utf8');
+    }
+  }
+
+  let cleanedSection = sanitizeLog(section, remainingBudget);
+  if (Buffer.byteLength(cleanedSection, 'utf8') > remainingBudget) {
+    let endIndex = cleanedSection.length;
+    while (endIndex > 0 && Buffer.byteLength(cleanedSection.slice(0, endIndex), 'utf8') > remainingBudget) {
+      endIndex = Math.max(0, Math.floor((endIndex * remainingBudget) / Math.max(1, Buffer.byteLength(cleanedSection.slice(0, endIndex), 'utf8'))) - 1);
+    }
+    cleanedSection = cleanedSection.slice(0, endIndex).toWellFormed();
+  }
+
+  return sanitizedLog + header + cleanedSection;
+}
+
+export function assembleRawLog(chunks, tailChunks, totalBytesSeen, hardCapBytes, maxTailBytes) {
+  const headBuf = Buffer.concat(chunks);
+  const tailBuf = Buffer.concat(tailChunks);
+  const tailStart = totalBytesSeen - tailBuf.length;
+  const overlap = Math.max(0, headBuf.length - tailStart);
+  const uniqueTail = tailBuf.subarray(overlap);
+
+  let finalBuf;
+  if (tailStart > headBuf.length) {
+    const dropped = tailStart - headBuf.length;
+    const msg = NL + '[... ' + dropped + ' bytes omitted from the middle of the output ...]' + NL;
+    finalBuf = Buffer.concat([headBuf, Buffer.from(msg, 'utf8'), tailBuf]);
+  } else {
+    finalBuf = Buffer.concat([headBuf, uniqueTail]);
+  }
+
+  return finalBuf.toString('utf8').toWellFormed();
+}
 
 /**
  * Sanitize log text for safe storage and CI log output.
@@ -536,18 +900,35 @@ export async function runSandboxed({
       let timedOut = false;
       let spawnFailed = false;
       let capturedBytes = 0;
+      let totalBytesSeen = 0;
       const chunks = [];
+      const tailChunks = [];
+      let tailBytes = 0;
+      const maxTailBytes = 200000;
+      const collector = createFailureCollector();
 
       const appendChunk = (chunk) => {
-        if (capturedBytes >= hardCapBytes) return;
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-        const remaining = hardCapBytes - capturedBytes;
-        if (buf.byteLength <= remaining) {
-          chunks.push(buf);
-          capturedBytes += buf.byteLength;
-        } else {
-          chunks.push(buf.subarray(0, remaining));
-          capturedBytes = hardCapBytes;
+        totalBytesSeen += buf.byteLength;
+        collector.write(buf);
+        if (capturedBytes < hardCapBytes) {
+          const remaining = hardCapBytes - capturedBytes;
+          if (buf.byteLength <= remaining) {
+            chunks.push(buf);
+            capturedBytes += buf.byteLength;
+          } else {
+            chunks.push(buf.subarray(0, remaining));
+            capturedBytes = hardCapBytes;
+          }
+        }
+        tailChunks.push(buf);
+        tailBytes += buf.byteLength;
+        while (tailBytes > maxTailBytes && tailChunks.length > 1) {
+          tailBytes -= tailChunks.shift().byteLength;
+        }
+        if (tailBytes > maxTailBytes) {
+          tailChunks[0] = tailChunks[0].subarray(tailBytes - maxTailBytes);
+          tailBytes = maxTailBytes;
         }
       };
 
@@ -629,8 +1010,8 @@ export async function runSandboxed({
         settled = true;
         clearTimeout(timer);
 
-        const rawLog = Buffer.concat(chunks).toString('utf8');
-        const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
+        const rawLog = assembleRawLog(chunks, tailChunks, totalBytesSeen, hardCapBytes, maxTailBytes);
+        const sanitized = appendFailureBlocks(rawLog, sanitizeLog(rawLog, effectiveMaxLogBytes), 2900, collector.finish());
         const attestation = parseAttestation(rawLog);
 
         let exitCode = null;
@@ -745,4 +1126,3 @@ export async function enumerateBaseline({ repoDir, backend, image, timeoutMs = 1
     log,
   };
 }
-
