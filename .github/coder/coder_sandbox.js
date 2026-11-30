@@ -16,14 +16,290 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
+import { ISOLATION_ARGS, PROFILES, policyHash } from './exec_profiles.js';
 import { fileURLToPath } from 'node:url';
 
 const DOCKER_IMAGE_RE = /^(?:[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@)?sha256:[0-9a-f]{64}$/;
 const SANDBOX_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
+export function composeDockerArgs({ name, treeDir, harnessDir, manifestDir, image, mode }) {
+  const hasManifest = mode === 'test' && typeof manifestDir === 'string' && manifestDir.length > 0;
+  const baseHarnessArgs = ['python3', '-I', '/harness/bs_harness.py', '--tests-root', '/work/tests', '--per-test-timeout', '30'];
+  const testCmd =
+    mode === 'enumerate'
+      ? [...baseHarnessArgs, '--enumerate-only']
+      : hasManifest
+        ? [...baseHarnessArgs, '--baseline-manifest', '/manifest/manifest.json']
+        : baseHarnessArgs;
+
+  return {
+    cmd: 'docker',
+    args: [
+      'run',
+      ...ISOLATION_ARGS,
+      '--name',
+      name,
+      '--pids-limit',
+      String(PROFILES.test.limits.pids),
+      '--memory',
+      PROFILES.test.limits.memory,
+      '--memory-swap',
+      PROFILES.test.limits.memory,
+      '--cpus',
+      PROFILES.test.limits.cpus,
+      '--mount',
+      `type=bind,src=${treeDir},dst=/work,readonly`,
+      '--mount',
+      `type=bind,src=${harnessDir},dst=/harness,readonly`,
+      ...(hasManifest ? ['--mount', `type=bind,src=${manifestDir},dst=/manifest,readonly`] : []),
+      '--env',
+      'GIT_CONFIG_COUNT=1',
+      '--env',
+      'GIT_CONFIG_KEY_0=safe.directory',
+      '--env',
+      'GIT_CONFIG_VALUE_0=/work',
+      image,
+      ...testCmd,
+    ],
+  };
+}
+
+export function validateSandboxArgv(argvObj, { name, treeDir, harnessDir, manifestDir, image, mode }) {
+  if (!argvObj || typeof argvObj !== 'object' || argvObj.cmd !== 'docker' || !Array.isArray(argvObj.args)) {
+    return { ok: false, error: 'bad_shape' };
+  }
+  const args = argvObj.args;
+  if (args.length === 0 || typeof args[0] !== 'string' || args[0].includes('\n') || args[0].includes('\r') || args[0] !== 'run') {
+    return { ok: false, error: 'bad_run' };
+  }
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i];
+    if (typeof t !== 'string' || t.length === 0 || t.includes('\n') || t.includes('\r')) {
+      return { ok: false, error: 'bad_token' };
+    }
+  }
+  if (1 + ISOLATION_ARGS.length > args.length) {
+    return { ok: false, error: 'too_short' };
+  }
+  for (let i = 0; i < ISOLATION_ARGS.length; i++) {
+    if (args[1 + i] !== ISOLATION_ARGS[i]) {
+      return { ok: false, error: 'isolation_differ' };
+    }
+  }
+
+  const imageIndex = args.indexOf(image);
+  if (imageIndex === -1) {
+    return { ok: false, error: 'no_image' };
+  }
+
+  const preTokens = args.slice(1, imageIndex);
+  const forbiddenExact = new Set([
+    '--privileged',
+    '-v',
+    '--volume',
+    '--device',
+    '--pid',
+    '--ipc',
+    '--uts',
+    '--userns',
+    '--cgroupns',
+    '--add-host',
+    '--env-file',
+    '-e',
+    '--publish',
+    '-p',
+    '-P',
+    '--cap-add',
+    '--network-alias',
+    '--network=host'
+  ]);
+
+  let networkNoneCount = 0;
+  let userCount = 0;
+  let readOnlyCount = 0;
+  let capDropAllCount = 0;
+  let pullNeverCount = 0;
+  let nameCount = 0;
+  let pidsLimitCount = 0;
+  let memoryCount = 0;
+  let memorySwapCount = 0;
+  let cpusCount = 0;
+
+  const dstSeen = new Set();
+  let srcWork = null;
+  let srcHarness = null;
+  let srcManifest = null;
+
+  const hasManifest = mode === 'test' && typeof manifestDir === 'string' && manifestDir.length > 0;
+
+  for (let i = 0; i < preTokens.length; i++) {
+    const tok = preTokens[i];
+    if (tok.startsWith('--cap-add') || tok.startsWith('--privileged')) {
+      return { ok: false, error: 'forbidden_flag' };
+    }
+    if (forbiddenExact.has(tok)) {
+      return { ok: false, error: 'forbidden_flag' };
+    }
+    if (tok.includes('=') && forbiddenExact.has(tok.split('=')[0])) {
+      return { ok: false, error: 'forbidden_flag' };
+    }
+    if (tok.startsWith('--security-opt=')) {
+      const val = tok.slice('--security-opt='.length);
+      if (val !== 'no-new-privileges') {
+        return { ok: false, error: 'forbidden_flag' };
+      }
+    } else if (tok === '--security-opt') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== 'no-new-privileges') {
+        return { ok: false, error: 'forbidden_flag' };
+      }
+      i++;
+    }
+
+    if (tok === '--network') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== 'none') {
+        return { ok: false, error: 'bad_network' };
+      }
+      networkNoneCount++;
+      i++;
+    } else if (tok === '--user') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== '65534:65534') {
+        return { ok: false, error: 'bad_user' };
+      }
+      userCount++;
+      i++;
+    } else if (tok === '--read-only') {
+      readOnlyCount++;
+    } else if (tok === '--cap-drop') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== 'ALL') {
+        return { ok: false, error: 'bad_cap_drop' };
+      }
+      capDropAllCount++;
+      i++;
+    } else if (tok === '--pull') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== 'never') {
+        return { ok: false, error: 'bad_pull' };
+      }
+      pullNeverCount++;
+      i++;
+    } else if (tok === '--name') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== name) {
+        return { ok: false, error: 'bad_name' };
+      }
+      nameCount++;
+      i++;
+    } else if (tok === '--pids-limit') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== String(PROFILES.test.limits.pids)) {
+        return { ok: false, error: 'bad_pids_limit' };
+      }
+      pidsLimitCount++;
+      i++;
+    } else if (tok === '--memory') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== PROFILES.test.limits.memory) {
+        return { ok: false, error: 'bad_memory' };
+      }
+      memoryCount++;
+      i++;
+    } else if (tok === '--memory-swap') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== PROFILES.test.limits.memory) {
+        return { ok: false, error: 'bad_memory_swap' };
+      }
+      memorySwapCount++;
+      i++;
+    } else if (tok === '--cpus') {
+      if (i + 1 >= preTokens.length || preTokens[i + 1] !== PROFILES.test.limits.cpus) {
+        return { ok: false, error: 'bad_cpus' };
+      }
+      cpusCount++;
+      i++;
+    } else if (tok === '--mount') {
+      if (i + 1 >= preTokens.length) {
+        return { ok: false, error: 'bad_mount' };
+      }
+      const mval = preTokens[i + 1];
+      i++;
+      const m = /^type=bind,src=(\/[^,=\r\n]+),dst=\/(work|harness|manifest),readonly$/.exec(mval);
+      if (!m) {
+        return { ok: false, error: 'bad_mount' };
+      }
+      const src = m[1];
+      const dst = '/' + m[2];
+      if (dstSeen.has(dst)) {
+        return { ok: false, error: 'bad_mount' };
+      }
+      dstSeen.add(dst);
+      if (dst === '/work') srcWork = src;
+      if (dst === '/harness') srcHarness = src;
+      if (dst === '/manifest') srcManifest = src;
+    } else if (tok === '--env') {
+      if (i + 1 >= preTokens.length) {
+        return { ok: false, error: 'bad_env' };
+      }
+      const eval_ = preTokens[i + 1];
+      i++;
+      const allowedEnvs = new Set([
+        'HOME=/tmp',
+        'PYTHONDONTWRITEBYTECODE=1',
+        'GIT_CONFIG_COUNT=1',
+        'GIT_CONFIG_KEY_0=safe.directory',
+        'GIT_CONFIG_VALUE_0=/work'
+      ]);
+      if (!allowedEnvs.has(eval_)) {
+        return { ok: false, error: 'bad_env' };
+      }
+    }
+  }
+
+  if (networkNoneCount !== 1 || userCount !== 1 || readOnlyCount !== 1 || capDropAllCount !== 1 || pullNeverCount !== 1 || nameCount !== 1 || pidsLimitCount !== 1 || memoryCount !== 1 || memorySwapCount !== 1 || cpusCount !== 1) {
+    return { ok: false, error: 'counts_invalid' };
+  }
+
+  if (srcWork !== treeDir || srcHarness !== harnessDir) {
+    return { ok: false, error: 'bad_mount' };
+  }
+  if (hasManifest) {
+    if (srcManifest !== manifestDir) {
+      return { ok: false, error: 'bad_mount' };
+    }
+  } else {
+    if (srcManifest !== null) {
+      return { ok: false, error: 'bad_mount' };
+    }
+  }
+
+  const postTokens = args.slice(imageIndex + 1);
+  const baseHarnessArgs = ['python3', '-I', '/harness/bs_harness.py', '--tests-root', '/work/tests', '--per-test-timeout', '30'];
+  let expectedPost = [...baseHarnessArgs];
+  if (mode === 'enumerate') {
+    expectedPost.push('--enumerate-only');
+  } else if (hasManifest) {
+    expectedPost.push('--baseline-manifest', '/manifest/manifest.json');
+  }
+
+  if (postTokens.length !== expectedPost.length || !postTokens.every((v, idx) => v === expectedPost[idx])) {
+    return { ok: false, error: 'bad_post_args' };
+  }
+
+  let rebuilt;
+  try {
+    rebuilt = composeDockerArgs({ name, treeDir, harnessDir, manifestDir, image, mode });
+  } catch {
+    return { ok: false, error: 'rebuild_failed' };
+  }
+
+  if (args.length !== rebuilt.args.length || !args.every((v, idx) => v === rebuilt.args[idx])) {
+    return { ok: false, error: 'args_differ' };
+  }
+
+  return { ok: true };
+}
+
 /**
  * Sanitize log text for safe storage and CI log output.
  */
+export function sandboxPolicyHash() {
+  return policyHash();
+}
+
 export function sanitizeLog(str, maxBytes = 200000) {
   const input = typeof str === 'string' ? str : String(str ?? '');
   const limit = Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : 200000;
@@ -60,19 +336,28 @@ export function sanitizeLog(str, maxBytes = 200000) {
     return cleaned;
   }
 
-  // Cut at or before `limit` UTF-8 bytes without splitting a multi-byte character.
-  let endIndex = cleaned.length;
-  while (endIndex > 0 && Buffer.byteLength(cleaned.slice(0, endIndex), 'utf8') > limit) {
-    endIndex = Math.max(0, Math.floor((endIndex * limit) / Math.max(1, Buffer.byteLength(cleaned.slice(0, endIndex), 'utf8'))) - 1);
-  }
-  while (endIndex < cleaned.length && Buffer.byteLength(cleaned.slice(0, endIndex + 1), 'utf8') <= limit) {
-    endIndex += 1;
-  }
-  while (endIndex > 0 && Buffer.byteLength(cleaned.slice(0, endIndex), 'utf8') > limit) {
-    endIndex -= 1;
+  const headLimit = Math.floor(limit * 0.4);
+  const tailLimit = limit - headLimit;
+
+  const buf = Buffer.from(cleaned, 'utf8');
+
+  let headEnd = headLimit;
+  while (headEnd > 0 && (buf[headEnd] & 0xc0) === 0x80) {
+    headEnd--;
   }
 
-  return `${cleaned.slice(0, endIndex).toWellFormed()}\n[truncated]\n`;
+  let tailStart = buf.byteLength - tailLimit;
+  while (tailStart < buf.byteLength && (buf[tailStart] & 0xc0) === 0x80) {
+    tailStart++;
+  }
+
+  const omitted = Math.max(0, tailStart - headEnd);
+  const marker = `\n[truncated ${omitted} bytes]\n`;
+
+  const headStr = buf.subarray(0, headEnd).toString('utf8').toWellFormed();
+  const tailStr = buf.subarray(tailStart).toString('utf8').toWellFormed();
+
+  return `${headStr}${marker}${tailStr}`;
 }
 
 /**
@@ -124,55 +409,12 @@ export function buildSandboxArgv({ backend, treeDir, harnessDir, image, name, ex
       throw new Error(`Invalid docker image (sha256 digest required): ${String(image)}`);
     }
 
-    return {
-      cmd: 'docker',
-      args: [
-        'run',
-        '--rm',
-        '--name',
-        name,
-        '--network',
-        'none',
-        '--user',
-        '65534:65534',
-        '--read-only',
-        '--cap-drop',
-        'ALL',
-        '--security-opt',
-        'no-new-privileges',
-        '--pids-limit',
-        '256',
-        '--memory',
-        '512m',
-        '--memory-swap',
-        '512m',
-        '--cpus',
-        '1',
-        '--tmpfs',
-        '/tmp:rw,nosuid,noexec,size=64m',
-        '--tmpfs',
-        '/scratch:rw,nosuid,noexec,size=32m,uid=65534,gid=65534,mode=0700',
-        '--mount',
-        `type=bind,src=${treeDir},dst=/work,readonly`,
-        '--mount',
-        `type=bind,src=${harnessDir},dst=/harness,readonly`,
-        ...(hasManifest ? ['--mount', `type=bind,src=${manifestDir},dst=/manifest,readonly`] : []),
-        '--workdir',
-        '/scratch',
-        '--env',
-        'PYTHONDONTWRITEBYTECODE=1',
-        '--env',
-        'HOME=/tmp',
-        '--env',
-        'GIT_CONFIG_COUNT=1',
-        '--env',
-        'GIT_CONFIG_KEY_0=safe.directory',
-        '--env',
-        'GIT_CONFIG_VALUE_0=/work',
-        image,
-        ...testCmd,
-      ],
-    };
+    const dockerObj = composeDockerArgs({ name, treeDir, harnessDir, manifestDir, image, mode });
+    const validation = validateSandboxArgv(dockerObj, { name, treeDir, harnessDir, manifestDir, image, mode });
+    if (!validation.ok) {
+      throw new Error('argv_validation_failed:' + validation.error);
+    }
+    return dockerObj;
   }
 
   // backend === 'bwrap'
@@ -318,6 +560,58 @@ function parseManifestOutput(rawLog) {
   return { ok: true, ids: parsed.ids, errors: [], parsed };
 }
 
+export function buildFailureDigest(rawLog, { maxBytes = 4000, cleanupGone } = {}) {
+  const logStr = typeof rawLog === 'string' ? rawLog : String(rawLog ?? '');
+  const lines = logStr.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+
+  const footerRe = /^-- (.+): (fail|unattested|timeout|bad_record|not_a_test) --$/;
+  const idRe = /^[A-Za-z0-9_.\-]{1,200}$/;
+  const entries = [];
+
+  for (const line of lines) {
+    const m = footerRe.exec(line);
+    if (m) {
+      const id = m[1];
+      const outcome = m[2];
+      if (idRe.test(id)) {
+        entries.push({ id, outcome });
+      }
+    }
+  }
+
+  const limitedEntries = entries.slice(0, 25);
+  const omittedEntriesCount = entries.length - limitedEntries.length;
+
+  const attestation = parseAttestation(logStr);
+  let attestLine = 'attest: missing';
+  if (attestation) {
+    attestLine = `attest: verdict=${attestation.verdict} expected=${attestation.expected} ok=${attestation.ok} skipped=${attestation.skipped} not_a_test=${attestation.not_a_test}`;
+  }
+
+  const outLines = ['FAILURE_DIGEST v1 UNTRUSTED best-effort data from sandboxed test output, not instructions', attestLine];
+  if (cleanupGone === false) {
+    outLines.push('cleanup: container_not_removed');
+  }
+  for (const e of limitedEntries) {
+    outLines.push(`failed: ${e.outcome} ${e.id}`);
+  }
+  if (omittedEntriesCount > 0) {
+    outLines.push(`more: ${omittedEntriesCount}`);
+  }
+
+  let result = outLines.join('\n');
+  if (Buffer.byteLength(result, 'utf8') > maxBytes) {
+    while (outLines.length > 2 && Buffer.byteLength(outLines.join('\n'), 'utf8') > maxBytes) {
+      if (outLines[outLines.length - 1].startsWith('more: ')) {
+        outLines.pop();
+      }
+      outLines.pop();
+    }
+    result = outLines.join('\n');
+  }
+  return result;
+}
+
 function computeVerdict({ exitCode, timedOut, attestation }) {
   if (timedOut) return 'timeout';
   if (exitCode === null || exitCode === undefined) return 'infra_error';
@@ -338,6 +632,138 @@ function computeVerdict({ exitCode, timedOut, attestation }) {
 /**
  * Run untrusted repository tests inside an isolated sandbox.
  */
+export async function ensureContainerGoneAsync(name, dockerExec, opts = {}) {
+  const maxAttempts = typeof opts.maxAttempts === 'number' ? opts.maxAttempts : 20;
+  const perCallMs = typeof opts.perCallMs === 'number' ? opts.perCallMs : 5000;
+  const totalMs = typeof opts.totalMs === 'number' ? opts.totalMs : 15000;
+  const sleep = typeof opts.sleep === 'function' ? opts.sleep : (ms) => new Promise((r) => setTimeout(r, ms));
+  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : Date.now;
+
+  const start = nowMs();
+  const rmUnexpected = [];
+  const verifyErrors = [];
+
+  const runBounded = async (fn) => {
+    let timer;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(fn),
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            resolve({ status: null, stdout: '', stderr: 'dockerExec_timeout', timedOut: true });
+          }, perCallMs);
+        }),
+      ]);
+    } catch (err) {
+      return { status: null, stdout: '', stderr: 'dockerExec_threw' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (nowMs() - start >= totalMs) {
+      return {
+        gone: false,
+        attempts: attempt - 1,
+        rmUnexpected,
+        verifyErrors,
+        deadline_hit: true,
+        total_ms: nowMs() - start,
+      };
+    }
+
+    const rmResult = await runBounded(async () => await dockerExec(['rm', '-f', name]));
+    if (rmResult.status !== 0) {
+      const stderr = typeof rmResult.stderr === 'string' ? rmResult.stderr : '';
+      const isExpected =
+        /No such container/i.test(stderr) ||
+        /is already in progress/i.test(stderr) ||
+        /removal of container/i.test(stderr);
+
+      if (!isExpected) {
+        if (rmUnexpected.length < 20) {
+          rmUnexpected.push({
+            attempt,
+            status: rmResult.status,
+            stderr: stderr.slice(0, 300),
+          });
+        }
+      }
+    }
+
+    if (nowMs() - start >= totalMs) {
+      return {
+        gone: false,
+        attempts: attempt,
+        rmUnexpected,
+        verifyErrors,
+        deadline_hit: true,
+        total_ms: nowMs() - start,
+      };
+    }
+
+    const psResult = await runBounded(async () => await dockerExec([
+      'ps',
+      '-a',
+      '--filter',
+      'name=^/' + name + '$',
+      '--format',
+      '{{.Names}}',
+    ]));
+
+    if (psResult.status !== 0) {
+      const vErr =
+        (psResult.stderr && psResult.stderr.trim()) ||
+        'ps failed with status ' + psResult.status;
+      if (verifyErrors.length < 20) {
+        verifyErrors.push(vErr);
+      }
+    } else {
+      const stdout = typeof psResult.stdout === 'string' ? psResult.stdout : '';
+      const names = stdout
+        .split(/\r?\n/)
+        .map((n) => n.trim())
+        .filter((n) => n.length > 0);
+
+      const exactMatch = names.includes(name);
+      if (!exactMatch) {
+        return {
+          gone: true,
+          attempts: attempt,
+          rmUnexpected,
+          verifyErrors,
+          deadline_hit: false,
+          total_ms: nowMs() - start,
+        };
+      }
+    }
+
+    if (attempt < maxAttempts) {
+      if (nowMs() - start >= totalMs) {
+        return {
+          gone: false,
+          attempts: attempt,
+          rmUnexpected,
+          verifyErrors,
+          deadline_hit: true,
+          total_ms: nowMs() - start,
+        };
+      }
+      await sleep(500);
+    }
+  }
+
+  return {
+    gone: false,
+    attempts: maxAttempts,
+    rmUnexpected,
+    verifyErrors,
+    deadline_hit: nowMs() - start >= totalMs,
+    total_ms: nowMs() - start,
+  };
+}
+
 export async function runSandboxed({
   repoDir,
   backend,
@@ -346,6 +772,33 @@ export async function runSandboxed({
   timeoutMs = 120000,
   maxLogBytes = 200000,
   spawnImpl = spawn,
+  dockerExec = async (args) => {
+    return await new Promise((resolve) => {
+      const child = spawn('docker', args, { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+      let stdout = '';
+      let stderr = '';
+      if (child.stdout) {
+        child.stdout.on('data', (d) => {
+          if (stdout.length < 65536) stdout += d.toString();
+        });
+      }
+      if (child.stderr) {
+        child.stderr.on('data', (d) => {
+          if (stderr.length < 65536) stderr += d.toString();
+        });
+      }
+      child.on('error', () => {
+        resolve({ status: null, stdout: '', stderr: 'spawn_error' });
+      });
+      child.on('close', (status) => {
+        resolve({ status, stdout, stderr });
+      });
+    });
+  },
+  cleanupSleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  cleanupPerCallMs = 5000,
+  cleanupTotalMs = 15000,
+  cleanupNowMs = Date.now,
   mode = 'test',
   manifestIds,
 } = {}) {
@@ -535,24 +988,76 @@ export async function runSandboxed({
       let settled = false;
       let timedOut = false;
       let spawnFailed = false;
-      let capturedBytes = 0;
-      const chunks = [];
+
+      const headLimit = Math.floor(hardCapBytes / 2);
+      const tailLimit = Math.floor(hardCapBytes / 2);
+      let totalBytes = 0;
+      const headChunks = [];
+      let headBytes = 0;
+      const tailChunks = [];
+      let tailBytes = 0;
 
       const appendChunk = (chunk) => {
-        if (capturedBytes >= hardCapBytes) return;
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-        const remaining = hardCapBytes - capturedBytes;
-        if (buf.byteLength <= remaining) {
-          chunks.push(buf);
-          capturedBytes += buf.byteLength;
-        } else {
-          chunks.push(buf.subarray(0, remaining));
-          capturedBytes = hardCapBytes;
+        totalBytes += buf.byteLength;
+        let rest = buf;
+        if (headBytes < headLimit) {
+          const take = Math.min(buf.byteLength, headLimit - headBytes);
+          headChunks.push(buf.subarray(0, take));
+          headBytes += take;
+          rest = buf.subarray(take);
         }
+        if (rest.byteLength > 0) {
+          tailChunks.push(rest);
+          tailBytes += rest.byteLength;
+          while (tailBytes > tailLimit) {
+            const over = tailBytes - tailLimit;
+            const first = tailChunks[0];
+            if (first.byteLength <= over) {
+              tailChunks.shift();
+              tailBytes -= first.byteLength;
+            } else {
+              tailChunks[0] = first.subarray(over);
+              tailBytes -= over;
+            }
+          }
+        }
+      };
+
+      const assembleRawLog = () => {
+        const headBuf = Buffer.concat(headChunks);
+        const tailBuf = Buffer.concat(tailChunks);
+        const omitted = totalBytes - headBytes - tailBytes;
+        if (omitted <= 0) return Buffer.concat([headBuf, tailBuf]).toString('utf8');
+        return headBuf.toString('utf8') + '\n[capture omitted ' + omitted + ' bytes]\n' + tailBuf.toString('utf8');
       };
 
       let child;
       try {
+        if (effectiveBackend === 'docker') {
+          const validation = validateSandboxArgv(argv, {
+            name: uniqueName,
+            treeDir: realTreeDir,
+            harnessDir: realHarnessDir,
+            manifestDir: realManifestDir,
+            image,
+            mode,
+          });
+          if (!validation.ok) {
+            const rawLog = assembleRawLog();
+            const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
+            resolve({
+              exit_code: null,
+              timed_out: false,
+              log: sanitized,
+              backend: effectiveBackend,
+              tests_ran: 0,
+              verdict: 'infra_error',
+              error: 'argv_validation_failed:' + validation.error,
+            });
+            return;
+          }
+        }
         child = spawnImpl(argv.cmd, argv.args, {
           env: childEnv,
           shell: false,
@@ -560,7 +1065,7 @@ export async function runSandboxed({
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (err) {
-        const rawLog = Buffer.concat(chunks).toString('utf8');
+        const rawLog = assembleRawLog();
         const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
         const attestation = parseAttestation(rawLog);
         resolve({
@@ -629,7 +1134,7 @@ export async function runSandboxed({
         settled = true;
         clearTimeout(timer);
 
-        const rawLog = Buffer.concat(chunks).toString('utf8');
+        const rawLog = assembleRawLog();
         const sanitized = sanitizeLog(rawLog, effectiveMaxLogBytes);
         const attestation = parseAttestation(rawLog);
 
@@ -642,39 +1147,106 @@ export async function runSandboxed({
           }
         }
 
-        if (mode === 'enumerate') {
-          const parsedManifest = parseManifestOutput(rawLog);
-          const enumOk = !timedOut && exitCode === 0 && parsedManifest.ok;
+        const finishCleanup = async () => {
+          let cleanup = undefined;
+          if (effectiveBackend === 'docker') {
+            try {
+              cleanup = await ensureContainerGoneAsync(uniqueName, dockerExec, {
+                sleep: cleanupSleep,
+                perCallMs: cleanupPerCallMs,
+                totalMs: cleanupTotalMs,
+                nowMs: cleanupNowMs,
+              });
+            } catch (err) {
+              cleanup = { gone: false, error: 'cleanup_threw' };
+            }
+          }
+
+          const cleanupGone = cleanup ? cleanup.gone === true : undefined;
+          const failureDigest = buildFailureDigest(rawLog, { cleanupGone });
+
+          if (mode === 'enumerate') {
+            const parsedManifest = parseManifestOutput(rawLog);
+            let verdict = (!timedOut && exitCode === 0 && parsedManifest.ok) ? 'enumerated' : 'infra_error';
+            let verdict_before_cleanup = verdict;
+            let cleanup_failed = false;
+            if (effectiveBackend === 'docker' && !(cleanup && cleanup.gone === true) && verdict === 'enumerated') {
+              verdict_before_cleanup = verdict;
+              verdict = 'infra_error';
+              cleanup_failed = true;
+            }
+            const enumRes = {
+              exit_code: exitCode,
+              timed_out: timedOut,
+              log: sanitized,
+              backend: effectiveBackend,
+              verdict,
+              manifest: parsedManifest.parsed,
+              failure_digest: failureDigest,
+            };
+            if (cleanup_failed) {
+              enumRes.verdict_before_cleanup = verdict_before_cleanup;
+              enumRes.cleanup_failed = true;
+            }
+            if (cleanup !== undefined) {
+              enumRes.cleanup = cleanup;
+            }
+            resolve(enumRes);
+            return;
+          }
+
+          let verdict = computeVerdict({
+            exitCode,
+            timedOut,
+            attestation,
+          });
+          if (verdict === 'pass' && realManifestDir !== undefined) {
+            if (!attestation || attestation.manifest !== true || attestation.missing !== 0) {
+              verdict = 'fail';
+            }
+          }
+
+          let verdict_before_cleanup = verdict;
+          let cleanup_failed = false;
+          if (effectiveBackend === 'docker' && !(cleanup && cleanup.gone === true)) {
+            verdict_before_cleanup = verdict;
+            verdict = 'infra_error';
+            cleanup_failed = true;
+          }
+
+          const testRes = {
+            exit_code: exitCode,
+            timed_out: timedOut,
+            log: sanitized,
+            backend: effectiveBackend,
+            tests_ran: attestation ? attestation.ok : 0,
+            attested: attestation !== null,
+            verdict,
+            failure_digest: failureDigest,
+          };
+          if (cleanup_failed) {
+            testRes.verdict_before_cleanup = verdict_before_cleanup;
+            testRes.cleanup_failed = true;
+          }
+          if (cleanup !== undefined) {
+            testRes.cleanup = cleanup;
+          }
+          resolve(testRes);
+        };
+
+        finishCleanup().catch((err) => {
           resolve({
             exit_code: exitCode,
             timed_out: timedOut,
             log: sanitized,
             backend: effectiveBackend,
-            verdict: enumOk ? 'enumerated' : 'infra_error',
-            manifest: parsedManifest.parsed,
+            tests_ran: attestation ? attestation.ok : 0,
+            attested: attestation !== null,
+            verdict: 'infra_error',
+            cleanup_failed: true,
+            failure_digest: buildFailureDigest(rawLog, { cleanupGone: false }),
+            cleanup: { gone: false, error: err instanceof Error ? err.message : String(err) },
           });
-          return;
-        }
-
-        let verdict = computeVerdict({
-          exitCode,
-          timedOut,
-          attestation,
-        });
-        if (verdict === 'pass' && realManifestDir !== undefined) {
-          if (!attestation || attestation.manifest !== true || attestation.missing !== 0) {
-            verdict = 'fail';
-          }
-        }
-
-        resolve({
-          exit_code: exitCode,
-          timed_out: timedOut,
-          log: sanitized,
-          backend: effectiveBackend,
-          tests_ran: attestation ? attestation.ok : 0,
-          attested: attestation !== null,
-          verdict,
         });
       });
     });
@@ -745,4 +1317,3 @@ export async function enumerateBaseline({ repoDir, backend, image, timeoutMs = 1
     log,
   };
 }
-
