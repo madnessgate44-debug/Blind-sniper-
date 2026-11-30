@@ -7,7 +7,7 @@ repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from scripts.bs_textutil import word_count, title_case, truncate
+from scripts.bs_textutil import word_count, title_case, truncate, char_frequency
 
 
 class TestBSTextUtil(unittest.TestCase):
@@ -40,6 +40,20 @@ class TestBSTextUtil(unittest.TestCase):
     def test_truncate_value_error(self):
         with self.assertRaises(ValueError):
             truncate("hello", 3)
+        with self.assertRaises(ValueError):
+            truncate("hello", 5, suffix="-----")
+
+    def test_truncate_custom_suffix(self):
+        self.assertEqual(truncate("hello world", 8, suffix=".."), "hello ..")
+
+    def test_char_frequency_basic(self):
+        self.assertEqual(char_frequency("Hello World!"), {'h': 1, 'e': 1, 'l': 3, 'o': 2, 'w': 1, 'r': 1, 'd': 1})
+
+    def test_char_frequency_empty(self):
+        self.assertEqual(char_frequency(""), {})
+
+    def test_char_frequency_mixed_case(self):
+        self.assertEqual(char_frequency("AbC aBc"), {'a': 2, 'b': 2, 'c': 2})
 
 
 if __name__ == "__main__":
