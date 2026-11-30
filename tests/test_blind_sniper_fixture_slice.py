@@ -652,6 +652,69 @@ class BlindSniperFixtureSliceTests(unittest.TestCase):
         self.assertEqual(passing["command_id"], "unit-tests")
         self.assertEqual(passing["status"], "PASS")
 
+    # Repair-loop proof: a mid-loop verification failure that is repaired and re-verified green ends with a PASS receipt.
+    def test_two_bug_repair_rounds_scripted(self) -> None:
+        two_bug_calc = "def add(a, b):\n    return a - b\n\n\ndef multiply(a, b):\n    return a + b\n"
+        fixed_add_calc = "def add(a, b):\n    return a + b\n\n\ndef multiply(a, b):\n    return a + b\n\n# round 1 partial fix"
+        fully_fixed_calc = "def add(a, b):\n    return a + b\n\n\ndef multiply(a, b):\n    return a * b\n\n# round 2 complete fix, verified thoroughly"
+
+        self.calc_path.write_text(two_bug_calc, encoding="utf-8")
+        self.test_calc_path.write_text(
+            "import unittest\n"
+            "from fixture_app.calc import add, multiply\n\n\n"
+            "class CalcTests(unittest.TestCase):\n"
+            "    def test_calc(self):\n"
+            "        self.assertEqual(add(2, 3), 5)\n"
+            "        self.assertEqual(add(-1, 1), 0)\n"
+            "        self.assertEqual(multiply(2, 3), 6)\n"
+            "        self.assertEqual(multiply(-1, 2), -2)\n",
+            encoding="utf-8",
+        )
+        provider = ScriptedProvider(
+            [
+                _assistant_tool_reply(
+                    [_make_tool_call("call-1", "repo.write_file", {"path": "fixture_app/calc.py", "content": fixed_add_calc})]
+                ),
+                _assistant_tool_reply(
+                    [_make_tool_call("call-2", "verification.run", {"command_id": "unit-tests"})]
+                ),
+                _assistant_tool_reply(
+                    [_make_tool_call("call-3", "repo.write_file", {"path": "fixture_app/calc.py", "content": fully_fixed_calc})]
+                ),
+                _assistant_tool_reply(
+                    [_make_tool_call("call-4", "verification.run", {"command_id": "unit-tests"})]
+                ),
+                _assistant_text_reply(
+                    "Fixed both bugs and verified all tests pass."
+                ),
+            ]
+        )
+        base_url = self._register_server(provider)
+        store, _, _, _, _, _, daemon = build_stack(
+            self.state_dir, self.workspace_root, base_url
+        )
+        task_id = "job-two-bug-001"
+        task_text = (
+            "Fix add(a, b) in fixture_app/calc.py. Then verify with verification.run using command_id unit-tests only; "
+            "the runtime-validator command does not apply in this throwaway workspace. If any test still fails, fix the "
+            "remaining problem in fixture_app/calc.py and verify again. Repeat until all tests pass."
+        )
+        _write_task_file(store.task_dir, task_id, task_text, require_tool_use=True)
+        daemon.run_once()
+
+        proc = _run_fixture_unittest(self.workspace_root)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+
+        summary = _summarize_first_receipt(store.receipt_dir)
+        self.assertEqual(summary["task_receipt_status"], "PASS")
+        self.assertIsNone(summary["receipt_error"])
+
+        diagnostics = summary["verification_diagnostics"]
+        self.assertGreaterEqual(len(diagnostics), 2)
+        self.assertNotEqual(diagnostics[0]["exit_code"], 0)
+        self.assertEqual(diagnostics[-1]["status"], "PASS")
+        self.assertGreaterEqual(summary["tool_receipts_count"], 4)
+
 
 @unittest.skipUnless(
     bool(os.environ.get("BLIND_SNIPER_SLICE_LIVE_BASE_URL"))
@@ -719,3 +782,76 @@ class BlindSniperLiveEndpointSliceTests(unittest.TestCase):
             if os.environ.get("BLIND_SNIPER_SLICE_LIVE_REQUIRE_PASS") == "1":
                 self.assertTrue(summary["tests_passed"], summary)
                 self.assertEqual(summary["task_receipt_status"], "PASS", summary)
+
+    def test_live_endpoint_two_bug_repair(self) -> None:
+        live_url = os.environ["BLIND_SNIPER_SLICE_LIVE_BASE_URL"]
+        live_model = os.environ["BLIND_SNIPER_SLICE_LIVE_MODEL"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "workspace"
+            st = root / "state"
+            st.mkdir(parents=True, exist_ok=True)
+            os.chmod(st, 0o700)
+            (ws / "fixture_app").mkdir(parents=True, exist_ok=True)
+            (ws / "tests").mkdir(parents=True, exist_ok=True)
+            (ws / "chatgpt-home" / "runtime").mkdir(parents=True, exist_ok=True)
+            (ws / "fixture_app" / "__init__").write_text("", encoding="utf-8")
+            (ws / "fixture_app" / "calc.py").write_text(
+                "def add(a, b):\n    return a - b\n\n\ndef multiply(a, b):\n    return a + b\n",
+                encoding="utf-8",
+            )
+            (ws / "tests" / "test_calc.py").write_text(
+                "import unittest\nfrom fixture_app.calc import add, multiply\n\n"
+                "class CalcTests(unittest.TestCase):\n"
+                "    def test_calc(self):\n"
+                "        self.assertEqual(add(2, 3), 5)\n"
+                "        self.assertEqual(add(-1, 1), 0)\n"
+                "        self.assertEqual(multiply(2, 3), 6)\n"
+                "        self.assertEqual(multiply(-1, 2), -2)\n",
+                encoding="utf-8",
+            )
+            (ws / "chatgpt-home" / "runtime" / "agents.json").write_text(
+                json.dumps({"agents": [{"id": "builder"}]}), encoding="utf-8"
+            )
+
+            store, _, queue, runtime, _, worker, daemon = build_stack(st, ws, live_url, worker_timeout_seconds=600)
+            worker.invoker = NativeModelInvoker(
+                base_url=live_url, model=live_model, tool_runtime=runtime
+            )
+            task_id = "live-task-002"
+            task_text = (
+                "Fix add(a, b) in fixture_app/calc.py. Then verify with verification.run using command_id unit-tests only; "
+                "the runtime-validator command does not apply in this throwaway workspace. If any test still fails, fix the "
+                "remaining problem in fixture_app/calc.py and verify again. Repeat until all tests pass."
+            )
+            _write_task_file(store.task_dir, task_id, task_text, require_tool_use=True)
+            daemon.run_once()
+
+            proc = _run_fixture_unittest(ws)
+            rc_summary = _summarize_first_receipt(store.receipt_dir)
+
+            q_status = queue.status(task_id)
+            queue_status = q_status.get("status") if q_status else None
+            summary = {
+                "status": queue_status,
+                "queue_status": queue_status,
+                "task_receipt_status": rc_summary["task_receipt_status"],
+                "tests_passed": proc.returncode == 0,
+                "tool_receipts_count": rc_summary["tool_receipts_count"],
+                "receipt_trace": rc_summary["receipt_trace"],
+                "round_trace": rc_summary["round_trace"],
+                "verification_diagnostics": rc_summary["verification_diagnostics"],
+                "receipt_error": rc_summary["receipt_error"],
+                "model_output_excerpt": rc_summary["receipt_excerpt"],
+                "verification_count": len(rc_summary["verification_diagnostics"]),
+            }
+            print(json.dumps(summary))
+            out = os.environ.get("BLIND_SNIPER_SLICE_LIVE_SUMMARY_PATH")
+            if out:
+                Path(out).write_text(json.dumps(summary), encoding="utf-8")
+            if os.environ.get("BLIND_SNIPER_SLICE_LIVE_REQUIRE_PASS") == "1":
+                self.assertTrue(summary["tests_passed"], summary)
+                self.assertEqual(summary["task_receipt_status"], "PASS", summary)
+                diags = rc_summary["verification_diagnostics"]
+                self.assertGreaterEqual(len(diags), 1, summary)
+                self.assertEqual(diags[-1].get("status"), "PASS", summary)
