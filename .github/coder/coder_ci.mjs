@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { applyEditsInTree, buildArtifacts, checkPatchPaths } from './coder_runner.js';
-import { runSandboxed, enumerateBaseline } from './coder_sandbox.js';
+import { runSandboxed, enumerateBaseline, sandboxPolicyHash } from './coder_sandbox.js';
 import { buildTestSummary, readTestSummary, redactSecrets } from './test_summary.js';
 import { buildPrBody } from './pr_body.mjs';
 
@@ -347,6 +347,7 @@ async function handleTest(args) {
     fail(6, pathCheck && pathCheck.detail ? pathCheck.detail : 'Patch path validation failed');
   }
 
+  process.stdout.write(`SANDBOX_POLICY_HASH ${sandboxPolicyHash()}\n`);
   const baseline = await enumerateBaseline({
     repoDir,
     backend,
@@ -380,6 +381,8 @@ async function handleTest(args) {
 
   const sanitizedLog = redactSecrets(sandboxRes && typeof sandboxRes.log === 'string' ? sandboxRes.log : '');
   const verdict = sandboxRes && typeof sandboxRes.verdict === 'string' ? sandboxRes.verdict : 'infra_error';
+  const failureDigest = sandboxRes && typeof sandboxRes.failure_digest === 'string' ? sandboxRes.failure_digest : '';
+  const summaryLog = failureDigest.length > 0 ? sanitizedLog + '\n' + redactSecrets(failureDigest) : sanitizedLog;
 
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'test.log'), sanitizedLog, 'utf8');
@@ -391,7 +394,7 @@ async function handleTest(args) {
       exitCode: sandboxRes && sandboxRes.exit_code,
       testsRan: sandboxRes && sandboxRes.tests_ran,
       attested: Boolean(sandboxRes && sandboxRes.attested),
-      log: sanitizedLog,
+      log: summaryLog,
     }), null, 2) + '\n', 'utf8');
   const token = crypto.randomBytes(16).toString('hex');
   process.stdout.write(`::stop-commands::${token}\n`);
@@ -400,6 +403,9 @@ async function handleTest(args) {
   }
   process.stdout.write(`::${token}::\n`);
 
+  if (sandboxRes && sandboxRes.cleanup) {
+    process.stdout.write(`SANDBOX_CLEANUP gone=${Boolean(sandboxRes.cleanup.gone)} attempts=${Number(sandboxRes.cleanup.attempts) || 0}\n`);
+  }
   if (verdict === 'pass') {
     process.exit(0);
   }
