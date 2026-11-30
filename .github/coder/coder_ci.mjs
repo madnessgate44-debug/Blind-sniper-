@@ -4,7 +4,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { applyEditsInTree, buildArtifacts, checkPatchPaths } from './coder_runner.js';
-import { runSandboxed, enumerateBaseline } from './coder_sandbox.js';
+import { runSandboxed, enumerateBaseline, sandboxPolicyHash } from './coder_sandbox.js';
+import { exitAfterFlush } from './exit_flush.mjs';
+import { formatCleanupLine } from './cleanup_line.mjs';
 import { buildTestSummary, readTestSummary, redactSecrets } from './test_summary.js';
 import { buildPrBody } from './pr_body.mjs';
 
@@ -347,6 +349,7 @@ async function handleTest(args) {
     fail(6, pathCheck && pathCheck.detail ? pathCheck.detail : 'Patch path validation failed');
   }
 
+  process.stdout.write(`SANDBOX_POLICY_HASH ${sandboxPolicyHash()}\n`);
   const baseline = await enumerateBaseline({
     repoDir,
     backend,
@@ -358,7 +361,7 @@ async function handleTest(args) {
     fs.writeFileSync(path.join(outDir, 'test_verdict.txt'), 'infra_error\n', 'utf8');
     fs.writeFileSync(path.join(outDir, 'test.log'), baseline && typeof baseline.log === 'string' ? baseline.log : '', 'utf8');
     process.stderr.write('Baseline enumeration failed\n');
-    process.exit(9);
+    return await exitAfterFlush(9);
   }
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -380,6 +383,8 @@ async function handleTest(args) {
 
   const sanitizedLog = redactSecrets(sandboxRes && typeof sandboxRes.log === 'string' ? sandboxRes.log : '');
   const verdict = sandboxRes && typeof sandboxRes.verdict === 'string' ? sandboxRes.verdict : 'infra_error';
+  const failureDigest = sandboxRes && typeof sandboxRes.failure_digest === 'string' ? sandboxRes.failure_digest : '';
+  const summaryLog = failureDigest.length > 0 ? sanitizedLog + '\n' + redactSecrets(failureDigest) : sanitizedLog;
 
   fs.mkdirSync(outDir, { recursive: true });
   fs.writeFileSync(path.join(outDir, 'test.log'), sanitizedLog, 'utf8');
@@ -391,22 +396,29 @@ async function handleTest(args) {
       exitCode: sandboxRes && sandboxRes.exit_code,
       testsRan: sandboxRes && sandboxRes.tests_ran,
       attested: Boolean(sandboxRes && sandboxRes.attested),
-      log: sanitizedLog,
+      log: summaryLog,
     }), null, 2) + '\n', 'utf8');
   const token = crypto.randomBytes(16).toString('hex');
+  process.stdout.write(`SANDBOX_RESULT verdict=${verdict} verdict_before_cleanup=${sandboxRes && sandboxRes.verdict_before_cleanup !== undefined ? sandboxRes.verdict_before_cleanup : 'none'} attested=${Boolean(sandboxRes && sandboxRes.attested)} tests_ran=${sandboxRes && typeof sandboxRes.tests_ran === 'number' ? sandboxRes.tests_ran : 0} exit_code=${sandboxRes && typeof sandboxRes.exit_code === 'number' ? sandboxRes.exit_code : 'null'} cleanup_failed=${Boolean(sandboxRes && sandboxRes.cleanup_failed)}\n`);
+  if (sandboxRes && sandboxRes.cleanup) {
+    process.stdout.write(formatCleanupLine(sandboxRes.cleanup) + '\n');
+  }
   process.stdout.write(`::stop-commands::${token}\n`);
   if (sanitizedLog.length > 0) {
     process.stdout.write(sanitizedLog.endsWith('\n') ? sanitizedLog : `${sanitizedLog}\n`);
   }
+  if (failureDigest.length > 0) {
+    process.stdout.write(redactSecrets(failureDigest) + '\n');
+  }
   process.stdout.write(`::${token}::\n`);
 
   if (verdict === 'pass') {
-    process.exit(0);
+    return await exitAfterFlush(0);
   }
   if (verdict === 'fail' || verdict === 'timeout' || verdict === 'no_tests') {
-    process.exit(1);
+    return await exitAfterFlush(1);
   }
-  process.exit(9);
+  return await exitAfterFlush(9);
 }
 
 async function handlePublish(args) {

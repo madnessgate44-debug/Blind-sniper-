@@ -38,7 +38,8 @@ describe('sanitizeLog', () => {
 
     const multiByte = 'é'.repeat(20) + '🚀'.repeat(10);
     const truncated = sanitizeLog(multiByte, 25);
-    assert.ok(truncated.endsWith('\n[truncated]\n'));
+    assert.ok(truncated.includes('[truncated ') && truncated.includes(' bytes]'));
+    assert.ok(truncated.endsWith('🚀'));
     assert.ok(!truncated.includes('\ufffd'));
   });
 });
@@ -58,8 +59,8 @@ describe('buildSandboxArgv', () => {
     assert.deepEqual(args, [
       'run',
       '--rm',
-      '--name',
-      'bs-test-name_1.0',
+      '--pull',
+      'never',
       '--network',
       'none',
       '--user',
@@ -69,6 +70,18 @@ describe('buildSandboxArgv', () => {
       'ALL',
       '--security-opt',
       'no-new-privileges',
+      '--tmpfs',
+      '/tmp:rw,nosuid,noexec,size=64m',
+      '--tmpfs',
+      '/scratch:rw,nosuid,noexec,size=32m,uid=65534,gid=65534,mode=0700',
+      '--workdir',
+      '/scratch',
+      '--env',
+      'HOME=/tmp',
+      '--env',
+      'PYTHONDONTWRITEBYTECODE=1',
+      '--name',
+      'bs-test-name_1.0',
       '--pids-limit',
       '256',
       '--memory',
@@ -77,20 +90,10 @@ describe('buildSandboxArgv', () => {
       '512m',
       '--cpus',
       '1',
-      '--tmpfs',
-      '/tmp:rw,nosuid,noexec,size=64m',
-      '--tmpfs',
-      '/scratch:rw,nosuid,noexec,size=32m,uid=65534,gid=65534,mode=0700',
       '--mount',
       'type=bind,src=/tmp/work-tree,dst=/work,readonly',
       '--mount',
       'type=bind,src=/tmp/harness-dir,dst=/harness,readonly',
-      '--workdir',
-      '/scratch',
-      '--env',
-      'PYTHONDONTWRITEBYTECODE=1',
-      '--env',
-      'HOME=/tmp',
       '--env',
       'GIT_CONFIG_COUNT=1',
       '--env',
@@ -201,12 +204,19 @@ describe('buildSandboxArgv', () => {
 describe('runSandboxed with fake spawnImpl', () => {
   it('maps docker exit 125 to infra_error, requires a BS_ATTEST line for pass', async () => {
     const repoDir = createTempRepo(`import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(True)\n`);
+    const stubDockerExec = (args) => {
+      if (args[0] === 'rm') return { status: 1, stdout: '', stderr: 'Error: No such container' };
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const stubCleanupSleep = () => {};
     try {
       const infraRes = await runSandboxed({
         repoDir,
         backend: 'docker',
         image: SAMPLE_DIGEST,
         timeoutMs: 5000,
+        dockerExec: stubDockerExec,
+        cleanupSleep: stubCleanupSleep,
         spawnImpl: () => {
           const proc = new EventEmitter();
           proc.stdout = new EventEmitter();
@@ -226,6 +236,8 @@ describe('runSandboxed with fake spawnImpl', () => {
         backend: 'docker',
         image: SAMPLE_DIGEST,
         timeoutMs: 5000,
+        dockerExec: stubDockerExec,
+        cleanupSleep: stubCleanupSleep,
         spawnImpl: () => {
           const proc = new EventEmitter();
           proc.stdout = new EventEmitter();
@@ -246,6 +258,8 @@ describe('runSandboxed with fake spawnImpl', () => {
         backend: 'docker',
         image: SAMPLE_DIGEST,
         timeoutMs: 5000,
+        dockerExec: stubDockerExec,
+        cleanupSleep: stubCleanupSleep,
         spawnImpl: () => {
           const proc = new EventEmitter();
           proc.stdout = new EventEmitter();
@@ -265,6 +279,8 @@ describe('runSandboxed with fake spawnImpl', () => {
         backend: 'docker',
         image: SAMPLE_DIGEST,
         timeoutMs: 5000,
+        dockerExec: stubDockerExec,
+        cleanupSleep: stubCleanupSleep,
         spawnImpl: () => {
           const proc = new EventEmitter();
           proc.stdout = new EventEmitter();
@@ -284,6 +300,8 @@ describe('runSandboxed with fake spawnImpl', () => {
         backend: 'docker',
         image: SAMPLE_DIGEST,
         timeoutMs: 5000,
+        dockerExec: stubDockerExec,
+        cleanupSleep: stubCleanupSleep,
         spawnImpl: () => {
           const proc = new EventEmitter();
           proc.stdout = new EventEmitter();
@@ -657,4 +675,3 @@ class T(unittest.TestCase):
     }
   });
 });
-

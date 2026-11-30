@@ -350,6 +350,8 @@ test('3) runSandboxed with fake spawn verifies manifest mount and attestation ve
       repoDir,
       manifestIds,
       spawnImpl: fakeSpawn,
+      dockerExec: async () => ({ status: 0, stdout: '', stderr: '' }),
+      cleanupSleep: () => {},
     });
 
     assert.equal(sawBaselineFlag, true);
@@ -450,4 +452,3 @@ test(
     assert.equal(addedRun.verdict, 'pass');
   },
 );
-

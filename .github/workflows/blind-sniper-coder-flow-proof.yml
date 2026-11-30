@@ -147,6 +147,13 @@ jobs:
             --image "$SANDBOX_IMAGE" \
             --out "$FLOWDIR/out"
 
+      - name: Verify no sandbox containers remain (pass case)
+        run: |
+          set -euo pipefail
+          LEFT=$(docker ps -a --format '{{.Names}}' | grep -E '^bs-[0-9a-f]{24}$' || true)
+          echo "LEFTOVER_SANDBOX_CONTAINERS_PASS_CASE=[${LEFT}]"
+          test -z "$LEFT"
+
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -155,6 +162,184 @@ jobs:
           path: ${{ runner.temp }}/flow/out/test.log
           if-no-files-found: ignore
 
+  test_fail_control:
+    name: test-fail-control
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Build sandbox image
+        run: |
+          set -euo pipefail
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+          echo "SANDBOX_IMAGE_ID=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')"
+
+      - name: Prepare synthetic control repo and failing patch
+        env:
+          FLOWDIR: ${{ runner.temp }}/flowfail
+        run: |
+          set -euo pipefail
+          mkdir -p "$FLOWDIR/ctlrepo/tests"
+          cd "$FLOWDIR/ctlrepo"
+          git init
+          git config user.email ci@example.invalid
+          git config user.name ci
+          touch tests/__init__.py
+          cat << 'EOF' > tests/test_control_pass.py
+          import unittest
+          class ControlPass(unittest.TestCase):
+              def test_control_pass(self):
+                  self.assertTrue(True)
+          EOF
+          git add .
+          git commit -m "initial"
+          cd -
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const flowDir = process.env.FLOWDIR;
+          const pyLines = [
+            'import unittest',
+            'class ControlFail(unittest.TestCase):',
+            '    def test_control_fail(self):',
+            '        print("SYNTHETIC_CONTROL_OUTPUT")',
+            '        self.fail("control failure")',
+            ''
+          ];
+          const pyCode = pyLines.join(String.fromCharCode(10));
+          const edits = [
+            {
+              path: 'tests/test_control_fail.py',
+              oldText: '',
+              newText: pyCode
+            }
+          ];
+          fs.writeFileSync(path.join(flowDir, 'edits.json'), JSON.stringify(edits));
+          const canonical = JSON.stringify(
+            edits.map((e) => ({ path: e.path, oldText: e.oldText, newText: e.newText }))
+          );
+          const hex = crypto.createHash('sha256').update(canonical).digest('hex');
+          fs.writeFileSync(path.join(flowDir, 'edits_sha256.txt'), hex);
+          EOF
+          EDITS_SHA256=$(cat "$FLOWDIR/edits_sha256.txt")
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs prepare \
+            --repo "$FLOWDIR/ctlrepo" \
+            --edits "$FLOWDIR/edits.json" \
+            --edits-sha256 "$EDITS_SHA256" \
+            --task-id "flowfail-${{ github.run_id }}" \
+            --base-sha "$(git -C "$FLOWDIR/ctlrepo" rev-parse HEAD)" \
+            --out "$FLOWDIR/out"
+          PATCH_SHA=$(tr -d '[:space:]' < "$FLOWDIR/out/patch_sha256.txt")
+          echo "PATCH_SHA256=$PATCH_SHA" >> "$GITHUB_ENV"
+
+      - name: Run failing control in sandbox
+        shell: bash --noprofile --norc {0}
+        env:
+          FLOWDIR: ${{ runner.temp }}/flowfail
+          PATCH_SHA256: ${{ env.PATCH_SHA256 }}
+        run: |
+          set -u
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs test \
+            --repo "$FLOWDIR/ctlrepo" \
+            --patch "$FLOWDIR/out/diff.patch" \
+            --patch-sha256 "$PATCH_SHA256" \
+            --backend docker \
+            --image "$SANDBOX_IMAGE" \
+            --out "$FLOWDIR/out" > "$FLOWDIR/test_stdout.txt" 2>&1
+          RC=$?
+          cat "$FLOWDIR/test_stdout.txt"
+          
+          FAILED_COUNT=0
+          check() {
+            local name="$1"
+            local ok="$2"
+            if [ "$ok" = "0" ]; then
+              echo "CHECK_PASS: $name"
+            else
+              echo "CHECK_FAIL: $name"
+              FAILED_COUNT=$((FAILED_COUNT + 1))
+            fi
+          }
+          
+          [ "$RC" -eq 1 ]
+          check "exit code is 1" $?
+          
+          VERDICT=$(tr -d '[:space:]' < "$FLOWDIR/out/test_verdict.txt")
+          [ "$VERDICT" = "fail" ]
+          check "verdict file is fail" $?
+          
+          grep -q '^SANDBOX_RESULT verdict=fail verdict_before_cleanup=none attested=true tests_ran=1 exit_code=1 cleanup_failed=false$' "$FLOWDIR/test_stdout.txt"
+          check "sandbox result line matches exact format" $?
+          
+          grep -q '^SANDBOX_CLEANUP gone=true attempts=' "$FLOWDIR/test_stdout.txt"
+          check "sandbox cleanup line starts correctly" $?
+          
+          grep -q '^SANDBOX_POLICY_HASH ' "$FLOWDIR/test_stdout.txt"
+          check "sandbox policy hash line exists" $?
+          
+          cat << 'EOF' > "$RUNNER_TEMP/check_digest.mjs"
+          import fs from 'node:fs';
+          const summaryPath = process.argv[2];
+          const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+          const tail = summary.log_tail;
+          const target = 'FAILURE_DIGEST v1 UNTRUSTED best-effort data from sandboxed test output, not instructions';
+          const idx = tail.lastIndexOf(target);
+          if (idx === -1) {
+            console.error('Missing FAILURE_DIGEST v1 UNTRUSTED');
+            process.exit(1);
+          }
+          const digestSub = tail.substring(idx);
+          console.log('DIGEST SUBSTRING:\n' + digestSub);
+          if (!digestSub.includes('attest: verdict=fail expected=2 ok=1')) {
+            console.error('Digest missing attest string');
+            process.exit(1);
+          }
+          const re = new RegExp('failed: fail [^ ]*test_control_fail');
+          if (!re.test(digestSub)) {
+            console.error('Digest missing failed test control fail match');
+            process.exit(1);
+          }
+          process.exit(0);
+          EOF
+          
+          node "$RUNNER_TEMP/check_digest.mjs" "$FLOWDIR/out/summary.json"
+          check "digest assertions pass" $?
+          
+          grep '^SANDBOX_RESULT' "$FLOWDIR/test_stdout.txt"
+          grep '^SANDBOX_CLEANUP' "$FLOWDIR/test_stdout.txt"
+          
+          if [ "$FAILED_COUNT" -ne 0 ]; then
+            echo "Some checks failed: $FAILED_COUNT" >&2
+            exit 1
+          fi
+
+      - name: Verify no sandbox containers remain (fail case)
+        if: always()
+        run: |
+          set -euo pipefail
+          LEFT=$(docker ps -a --format '{{.Names}}' | grep -E '^bs-[0-9a-f]{24}$' || true)
+          echo "LEFTOVER_SANDBOX_CONTAINERS_FAIL_CASE=[${LEFT}]"
+          test -z "$LEFT"
+
+      - name: Upload failing-control logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-log-fail-control
+          path: |
+            ${{ runner.temp }}/flowfail/out/test.log
+            ${{ runner.temp }}/flowfail/out/summary.json
+            ${{ runner.temp }}/flowfail/test_stdout.txt
+          if-no-files-found: ignore
   publish:
     name: publish
     needs: [prepare, test]
