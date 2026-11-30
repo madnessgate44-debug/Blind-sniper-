@@ -14,9 +14,14 @@ const ALLOWED_FIRST_SEGMENTS = new Set(['tests', 'scripts', 'docs']);
 const ALLOWED_EDIT_PREFIXES = ['tests/', 'scripts/', 'docs/'];
 
 const jwksCache = new Map();
+const keyCooldowns = new Map();
 
 export function resetJwksCache() {
   jwksCache.clear();
+}
+
+export function resetKeyCooldowns() {
+  keyCooldowns.clear();
 }
 
 function isValidRsaJwk(key) {
@@ -190,12 +195,85 @@ export function makeCoderDeps({ env, stub, fetchImpl, nowMs }) {
 
   const wrappedCallModel = async (prompt) => {
     try {
-      return await callModel({
-        apiKey: env?.GEMINI_API_KEY,
-        model: env?.GEMINI_MODEL,
-        prompt,
-        fetchImpl: doFetch,
+      const keys = [];
+      if (isNonEmptyString(env?.GEMINI_API_KEY)) {
+        keys.push(env.GEMINI_API_KEY);
+      }
+      if (isNonEmptyString(env?.GEMINI_API_KEY_2)) {
+        keys.push(env.GEMINI_API_KEY_2);
+      }
+
+      if (keys.length === 0) {
+        return await callModel({
+          apiKey: undefined,
+          model: env?.GEMINI_MODEL,
+          prompt,
+          fetchImpl: doFetch,
+        });
+      }
+
+      const currentTime = clock();
+      const indexedKeys = keys.map((key, idx) => ({
+        key,
+        idx,
+        exhaustedUntil: keyCooldowns.get(idx) || 0,
+      }));
+
+      indexedKeys.sort((a, b) => {
+        const aExhausted = a.exhaustedUntil > currentTime ? 1 : 0;
+        const bExhausted = b.exhaustedUntil > currentTime ? 1 : 0;
+        if (aExhausted !== bExhausted) {
+          return aExhausted - bExhausted;
+        }
+        return a.idx - b.idx;
       });
+
+      let lastQuotaResult = null;
+
+      for (const item of indexedKeys) {
+        const res = await callModel({
+          apiKey: item.key,
+          model: env?.GEMINI_MODEL,
+          prompt,
+          fetchImpl: doFetch,
+        });
+
+        if (res.ok) {
+          return res;
+        }
+
+        if (res.error === 'model_quota') {
+          lastQuotaResult = res;
+          const rawSec = res.retryAfterSec;
+          const finiteSec = typeof rawSec === 'number' && Number.isFinite(rawSec) && rawSec > 0 ? rawSec : 60;
+          const delayMs = Math.min(finiteSec * 1000, 24 * 3600 * 1000);
+          keyCooldowns.set(item.idx, clock() + delayMs);
+          continue;
+        }
+
+        return res;
+      }
+
+      if (lastQuotaResult) {
+        const now = clock();
+        let minRemaining = Infinity;
+        for (let i = 0; i < keys.length; i += 1) {
+          const until = keyCooldowns.get(i) || 0;
+          const rem = until - now;
+          if (rem > 0 && rem < minRemaining) {
+            minRemaining = rem;
+          }
+        }
+        if (minRemaining !== Infinity && minRemaining > 0) {
+          return {
+            ...lastQuotaResult,
+            retryAfterSec: Math.ceil(minRemaining / 1000),
+          };
+        }
+        return lastQuotaResult;
+      }
+
+      return { ok: false, error: 'model_call_failed' };
     } catch {
       return { ok: false, error: 'model_call_failed' };
     }
