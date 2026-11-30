@@ -23,8 +23,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 EXT_REPO_PINNED_URL = "https://codeload.github.com/kjd/idna/tar.gz/2c0ef1ea01f778c40244000eee1a17a3813d9538"
 EXT_REPO_PINNED_SHA256 = "67a33fc3938dd48d8f47ec68b225b82a9a8ecf70b1aa5634bc7f58088448f7e9"
-EXT_REPO_BUGGY_FROM = "if left <= int_ < right:"
-EXT_REPO_BUGGY_TO = "if left < int_ < right:"
+EXT_REPO_BUGGY_FROM = "current_range[-1] + 1"
+EXT_REPO_BUGGY_TO = "current_range[-1]"
 
 from blind_sniper_daemon import BlindSniperDaemon, PrivateTaskStore
 from blind_sniper_ledger import TaskLedger
@@ -1051,9 +1051,10 @@ class BlindSniperLiveEndpointSliceTests(unittest.TestCase):
 
             _extract_ext_repo(archive_bytes, ws)
 
-            hypothesis_test = ws / "ext_repo" / "tests" / "test_idna_properties.py"
-            if hypothesis_test.exists():
-                hypothesis_test.unlink()
+            for test_filename in ("test_idna_properties.py", "test_idna_cli.py"):
+                test_path = ws / "ext_repo" / "tests" / test_filename
+                if test_path.exists():
+                    test_path.unlink()  # spawns python -m idna without the package on the path; excluded from this fixture
 
             intranges_path = ws / "ext_repo" / "idna" / "intranges.py"
             _seed_bug(intranges_path, EXT_REPO_BUGGY_FROM, EXT_REPO_BUGGY_TO)
