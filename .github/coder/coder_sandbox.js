@@ -645,24 +645,57 @@ export async function ensureContainerGoneAsync(name, dockerExec, opts = {}) {
 
   const runBounded = async (fn) => {
     let timer;
+    let currentExec = null;
     try {
-      return await Promise.race([
-        Promise.resolve().then(fn),
-        new Promise((resolve) => {
-          timer = setTimeout(() => {
-            resolve({ status: null, stdout: '', stderr: 'dockerExec_timeout', timedOut: true });
-          }, perCallMs);
-        }),
-      ]);
+      const resVal = await Promise.resolve().then(() => fn());
+      if (resVal && typeof resVal === 'object' && typeof resVal.cancel === 'function') {
+        currentExec = resVal;
+        return await Promise.race([
+          resVal.promise,
+          new Promise((resolve) => {
+            timer = setTimeout(async () => {
+              if (typeof currentExec.cancel === 'function') {
+                try {
+                  await Promise.race([
+                    currentExec.cancel(),
+                    new Promise((r) => setTimeout(r, 1500))
+                  ]);
+                } catch {}
+              }
+              resolve({ status: null, stdout: '', stderr: 'dockerExec_timeout', timedOut: true });
+            }, effectivePerCall);
+          }),
+        ]);
+      } else {
+        return await Promise.race([
+          Promise.resolve(resVal),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              resolve({ status: null, stdout: '', stderr: 'dockerExec_timeout', timedOut: true });
+            }, effectivePerCall);
+          }),
+        ]);
+      }
     } catch (err) {
+      if (currentExec && typeof currentExec.cancel === 'function') {
+        try {
+          await Promise.race([
+            currentExec.cancel(),
+            new Promise((r) => setTimeout(r, 1500))
+          ]);
+        } catch {}
+      }
       return { status: null, stdout: '', stderr: 'dockerExec_threw' };
     } finally {
       if (timer) clearTimeout(timer);
     }
   };
 
+  let effectivePerCall = perCallMs;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (nowMs() - start >= totalMs) {
+    const elapsed = nowMs() - start;
+    const remaining = totalMs - elapsed;
+    if (remaining <= 0) {
       return {
         gone: false,
         attempts: attempt - 1,
@@ -672,8 +705,16 @@ export async function ensureContainerGoneAsync(name, dockerExec, opts = {}) {
         total_ms: nowMs() - start,
       };
     }
+    effectivePerCall = Math.min(perCallMs, remaining);
 
-    const rmResult = await runBounded(async () => await dockerExec(['rm', '-f', name]));
+    const rmResult = await runBounded(async () => {
+      const execRet = dockerExec(['rm', '-f', name]);
+      if (execRet && typeof execRet === 'object' && typeof execRet.cancel === 'function') {
+        return execRet;
+      }
+      const p = Promise.resolve(execRet);
+      return { promise: p, cancel: async () => {} };
+    });
     if (rmResult.status !== 0) {
       const stderr = typeof rmResult.stderr === 'string' ? rmResult.stderr : '';
       const isExpected =
@@ -692,7 +733,9 @@ export async function ensureContainerGoneAsync(name, dockerExec, opts = {}) {
       }
     }
 
-    if (nowMs() - start >= totalMs) {
+    const elapsedPs = nowMs() - start;
+    const remainingPs = totalMs - elapsedPs;
+    if (remainingPs <= 0) {
       return {
         gone: false,
         attempts: attempt,
@@ -702,15 +745,23 @@ export async function ensureContainerGoneAsync(name, dockerExec, opts = {}) {
         total_ms: nowMs() - start,
       };
     }
+    effectivePerCall = Math.min(perCallMs, remainingPs);
 
-    const psResult = await runBounded(async () => await dockerExec([
-      'ps',
-      '-a',
-      '--filter',
-      'name=^/' + name + '$',
-      '--format',
-      '{{.Names}}',
-    ]));
+    const psResult = await runBounded(async () => {
+      const execRet = dockerExec([
+        'ps',
+        '-a',
+        '--filter',
+        'name=^/' + name + '$',
+        '--format',
+        '{{.Names}}',
+      ]);
+      if (execRet && typeof execRet === 'object' && typeof execRet.cancel === 'function') {
+        return execRet;
+      }
+      const p = Promise.resolve(execRet);
+      return { promise: p, cancel: async () => {} };
+    });
 
     if (psResult.status !== 0) {
       const vErr =
@@ -772,9 +823,10 @@ export async function runSandboxed({
   timeoutMs = 120000,
   maxLogBytes = 200000,
   spawnImpl = spawn,
-  dockerExec = async (args) => {
-    return await new Promise((resolve) => {
-      const child = spawn('docker', args, { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+  dockerExec = (args) => {
+    let child;
+    const promise = new Promise((resolve) => {
+      child = spawn('docker', args, { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
       let stdout = '';
       let stderr = '';
       if (child.stdout) {
@@ -794,7 +846,32 @@ export async function runSandboxed({
         resolve({ status, stdout, stderr });
       });
     });
+    const cancel = async () => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) {
+        return;
+      }
+      let closed = new Promise((r) => child.on('close', r));
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      let timer;
+      await Promise.race([
+        closed,
+        new Promise((r) => {
+          timer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {}
+            r();
+          }, 500);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      await closed;
+    };
+    return { promise, cancel };
   },
+
   cleanupSleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   cleanupPerCallMs = 5000,
   cleanupTotalMs = 15000,
