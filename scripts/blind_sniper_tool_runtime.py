@@ -172,7 +172,7 @@ TOOL_DEFINITIONS = {
 COMMANDS = {
     "runtime-validator": [sys.executable, "scripts/validate_blind_sniper_runtime.py"],
     "unit-tests": [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"],
-    "ext-repo-tests": [sys.executable, "-m", "unittest", "discover", "-s", "ext_repo/tests", "-t", "ext_repo", "-p", "test_*.py", "-v"],
+    "ext-repo-tests": [sys.executable, "-m", "unittest", "discover", "-s", "ext_repo/tests", "-t", "ext_repo", "-p", "test_*.py", "-q"],
 }
 FORBIDDEN_WRITE_PATHS = {
     "AGENTS.md",
