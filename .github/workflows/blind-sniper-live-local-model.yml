@@ -1,7 +1,7 @@
 name: Blind Sniper Live Local Model Slice
 
 # Qualification run, not a merge gate. Serves an open-weight coding model on the runner
-# (llama.cpp MIT; Qwen2.5-Coder-7B-Instruct GGUF Apache-2.0), loopback only, no secrets, no
+# (llama.cpp MIT; Qwen2.5-Coder-14B-Instruct GGUF Apache-2.0), loopback only, no secrets, no
 # external provider, no cost on a public repository. It points the native Blind Sniper model
 # worker at that endpoint and asks it to fix a seeded bug in a throwaway fixture workspace. The
 # test then runs the fixture unittest independently. A model failure is reported as a failed run.
@@ -27,9 +27,9 @@ jobs:
     env:
       LLAMA_TAG: b12709
       LLAMA_TGZ_SHA256: "1bab2ad0c7268f2f081e490db7234928fdfc75b2ff60d3dcf406ac02cd45be0a"
-      MODEL_FILE: qwen2.5-coder-7b-instruct-q4_k_m.gguf
-      MODEL_BYTES: "4683073536"
-      MODEL_SHA256: "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
+      MODEL_FILE: qwen2.5-coder-14b-instruct-q4_k_m.gguf
+      MODEL_BYTES: "8988110272"
+      MODEL_SHA256: "c1e659736d89ac1065fb495330fb824d94001974a4bfa78e7270e43476a8d940"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +43,7 @@ jobs:
           curl -fsSL -o llama.tgz "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-ubuntu-x64.tar.gz"
           echo "${LLAMA_TGZ_SHA256}  llama.tgz" | sha256sum -c -
           mkdir -p llama && tar xzf llama.tgz -C llama --strip-components=1
-          curl -fL --retry 3 -o "$MODEL_FILE" "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/${MODEL_FILE}"
+          curl -fL --retry 3 -o "$MODEL_FILE" "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/resolve/main/${MODEL_FILE}"
           test "$(stat -c %s "$MODEL_FILE")" = "$MODEL_BYTES"
           echo "${MODEL_SHA256}  ${MODEL_FILE}" | sha256sum -c -
       - name: Start local model server (loopback only, tool calling enabled)
@@ -59,7 +59,7 @@ jobs:
       - name: Run the live slice (task intake, native worker, tool runtime, independent fixture tests)
         env:
           BLIND_SNIPER_SLICE_LIVE_BASE_URL: http://127.0.0.1:8080/v1
-          BLIND_SNIPER_SLICE_LIVE_MODEL: qwen2.5-coder-7b-instruct-q4_k_m
+          BLIND_SNIPER_SLICE_LIVE_MODEL: qwen2.5-coder-14b-instruct-q4_k_m
           BLIND_SNIPER_SLICE_LIVE_REQUIRE_PASS: "1"
           BLIND_SNIPER_SLICE_WORKER_TIMEOUT: "1800"
           BLIND_SNIPER_SLICE_LIVE_SUMMARY_PATH: ${{ github.workspace }}/live-summary.json
@@ -72,4 +72,4 @@ jobs:
           cat live-summary.json 2>/dev/null || echo "no summary written"
           tail -30 llama-server.log || true
 # rerun trigger: strict text-form tool call parser added to the worker
-# rerun trigger: 7B rerun with text-form tool-call parser and 1800s worker timeout
+# rerun trigger: 14B repeat samples with text-form tool-call parser
