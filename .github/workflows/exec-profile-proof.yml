@@ -1,0 +1,79 @@
+# It runs hostile fixtures only inside the sandbox container with network none and has no secrets;
+# harness trust here is the reviewed proof branch checkout, not an independently pinned main.
+name: "Blind Sniper Exec Profile Proof"
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "exec-proof/**"
+    paths:
+      - ".github/workflows/exec-profile-proof.yml"
+      - ".github/coder/exec_profiles.js"
+      - ".github/coder/exec_profile_proof.mjs"
+      - ".github/coder/exec_profile_fixtures.mjs"
+      - ".github/coder/exec_profile_controls.mjs"
+      - ".github/coder/exec_proof_util.mjs"
+      - ".github/coder/harness/**"
+      - ".github/coder/Dockerfile.sandbox"
+
+permissions: {}
+
+concurrency:
+  group: exec-profile-proof
+  cancel-in-progress: true
+
+jobs:
+  proof:
+    name: "Proof"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: "Checkout"
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+
+      - name: "Build trusted sandbox image"
+        run: |
+          set -euo pipefail
+          docker build --progress=plain -t bs-sandbox:proof -f .github/coder/Dockerfile.sandbox .github/coder 2>&1 | tail -n 100
+          SANDBOX_IMAGE="$(docker image inspect bs-sandbox:proof --format '{{.Id}}')"
+          if [[ ! "${SANDBOX_IMAGE}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Invalid sandbox image digest: ${SANDBOX_IMAGE}"
+            exit 1
+          fi
+          echo "SANDBOX_IMAGE=${SANDBOX_IMAGE}" >> "$GITHUB_ENV"
+
+      - name: "Record provenance"
+        run: |
+          set -euo pipefail
+          echo "=== Provenance ==="
+          echo "Image ID: ${SANDBOX_IMAGE}"
+          docker --version
+          git rev-parse HEAD
+        env:
+          SANDBOX_IMAGE: "${{ env.SANDBOX_IMAGE }}"
+
+      - name: "Offline self-test"
+        run: |
+          set -euo pipefail
+          PROOF_SELFTEST=1 node .github/coder/exec_profile_proof.mjs
+
+      - name: "Run driver"
+        run: |
+          set -euo pipefail
+          node .github/coder/exec_profile_proof.mjs
+        env:
+          SANDBOX_IMAGE: "${{ env.SANDBOX_IMAGE }}"
+          RUNNER_TEMP: "${{ runner.temp }}"
+
+      - name: "Run controls"
+        if: always() && env.SANDBOX_IMAGE != ''
+        run: |
+          set -euo pipefail
+          node .github/coder/exec_profile_controls.mjs
+        env:
+          SANDBOX_IMAGE: "${{ env.SANDBOX_IMAGE }}"
