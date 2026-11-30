@@ -7,6 +7,9 @@ export function exitAfterFlush(code) {
       process.exit(code);
     }
   }
+  // If stdout/stderr flush does not complete within the 10s safety window, the
+  // process exits anyway and residual buffered output can be lost; the 10s value
+  // is a deliberate cap, not a guarantee of delivery.
   setTimeout(() => {
     process.exit(code);
   }, 10000);
