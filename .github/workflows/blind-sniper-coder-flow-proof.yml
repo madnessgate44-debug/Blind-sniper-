@@ -147,12 +147,142 @@ jobs:
             --image "$SANDBOX_IMAGE" \
             --out "$FLOWDIR/out"
 
+      - name: Verify no sandbox containers remain (pass case)
+        run: |
+          set -euo pipefail
+          LEFT=$(docker ps -a --format '{{.Names}}' | grep -E '^bs-[0-9a-f]{24}$' || true)
+          echo "LEFTOVER_SANDBOX_CONTAINERS_PASS_CASE=[${LEFT}]"
+          test -z "$LEFT"
+
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-log
           path: ${{ runner.temp }}/flow/out/test.log
+          if-no-files-found: ignore
+
+  test_fail_control:
+    name: test-fail-control
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Build sandbox image and Prepare deliberately failing control patch
+        env:
+          FLOWDIR: ${{ runner.temp }}/flowfail
+        run: |
+          set -euo pipefail
+          docker build --pull -t bs-sandbox:ci -f .github/coder/Dockerfile.sandbox .github/coder
+          echo "SANDBOX_IMAGE=$(docker image inspect bs-sandbox:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+          mkdir -p "$FLOWDIR"
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const flowDir = process.env.FLOWDIR;
+          fs.mkdirSync(flowDir, { recursive: true });
+          const pyLines = [
+            'import unittest',
+            'class TestControlFail(unittest.TestCase):',
+            '    def test_control_pass(self):',
+            '        self.assertTrue(True)',
+            '    def test_control_fail(self):',
+            '        print("SYNTHETIC_CONTROL_OUTPUT")',
+            '        self.fail("control failure")',
+            ''
+          ];
+          const pyCode = pyLines.join(String.fromCharCode(10));
+          const edits = [
+            {
+              path: 'tests/test_bs_flow_control_fail.py',
+              oldText: '',
+              newText: pyCode
+            }
+          ];
+          fs.writeFileSync(path.join(flowDir, 'edits.json'), JSON.stringify(edits));
+          const canonical = JSON.stringify(
+            edits.map((e) => ({ path: e.path, oldText: e.oldText, newText: e.newText }))
+          );
+          const hex = crypto.createHash('sha256').update(canonical).digest('hex');
+          fs.writeFileSync(path.join(flowDir, 'edits_sha256.txt'), hex);
+          EOF
+          EDITS_SHA256=$(cat "$FLOWDIR/edits_sha256.txt")
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs prepare \
+            --repo . \
+            --edits "$FLOWDIR/edits.json" \
+            --edits-sha256 "$EDITS_SHA256" \
+            --task-id "flowfail-${{ github.run_id }}" \
+            --base-sha "${{ github.sha }}" \
+            --out "$FLOWDIR/out"
+          PATCH_SHA=$(tr -d '[:space:]' < "$FLOWDIR/out/patch_sha256.txt")
+          echo "patch_sha256=$PATCH_SHA" >> "$GITHUB_ENV"
+
+      - name: Run failing control in sandbox
+        env:
+          FLOWDIR: ${{ runner.temp }}/flowfail
+          PATCH_SHA256: ${{ env.patch_sha256 }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$FLOWDIR/out"
+          node .github/coder/coder_ci.mjs test \
+            --repo . \
+            --patch "$FLOWDIR/out/diff.patch" \
+            --patch-sha256 "$PATCH_SHA256" \
+            --backend docker \
+            --image "$SANDBOX_IMAGE" \
+            --out "$FLOWDIR/out" 2>&1 | tee "$FLOWDIR/test_stdout.txt"
+          RC=${PIPESTATUS[0]}
+          echo "RC=$RC"
+          if [ "$RC" -ne 1 ]; then
+            echo "Expected exit code 1, got $RC" >&2
+            exit 1
+          fi
+          VERDICT=$(tr -d '[:space:]' < "$FLOWDIR/out/test_verdict.txt")
+          echo "VERDICT=[$VERDICT]"
+          if [ "$VERDICT" != "fail" ]; then
+            echo "Expected verdict 'fail', got '$VERDICT'" >&2
+            exit 1
+          fi
+          if ! grep -q 'SANDBOX_CLEANUP gone=true' "$FLOWDIR/test_stdout.txt"; then
+            echo "Missing SANDBOX_CLEANUP gone=true" >&2
+            exit 1
+          fi
+          if ! grep -q 'SANDBOX_POLICY_HASH' "$FLOWDIR/test_stdout.txt"; then
+            echo "Missing SANDBOX_POLICY_HASH" >&2
+            exit 1
+          fi
+          SUMMARY=$(cat "$FLOWDIR/out/summary.json")
+          if ! printf '%s\n' "$SUMMARY" | grep -q 'FAILURE_DIGEST v1 UNTRUSTED'; then
+            echo "Missing FAILURE_DIGEST v1 UNTRUSTED in summary.json" >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$SUMMARY" | grep -q 'test_control_fail'; then
+            echo "Missing test_control_fail in summary.json" >&2
+            exit 1
+          fi
+          echo "All control fail checks passed."
+
+      - name: Verify no sandbox containers remain (fail case)
+        if: always()
+        run: |
+          set -euo pipefail
+          LEFT=$(docker ps -a --format '{{.Names}}' | grep -E '^bs-[0-9a-f]{24}$' || true)
+          echo "LEFTOVER_SANDBOX_CONTAINERS_FAIL_CASE=[${LEFT}]"
+          test -z "$LEFT"
+
+      - name: Upload failing-control test log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-log-fail-control
+          path: ${{ runner.temp }}/flowfail/out/test.log
           if-no-files-found: ignore
 
   publish:
