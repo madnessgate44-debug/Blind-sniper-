@@ -318,7 +318,17 @@ class NativeModelInvoker:
         for round_index in range(self.max_tool_rounds + 1):
             serialized_messages = json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
             if len(system_content) + len(serialized_messages) > self.max_context_chars:
-                raise ModelWorkerError("Model conversation exceeded the configured context bound")
+                round_trace.append({
+                    "round_index": round_index,
+                    "tool_name": "context-bound",
+                    "args_digest": hashlib.sha256(b"context-bound").hexdigest(),
+                    "status": "OVERFLOW",
+                    "context_chars": len(system_content) + len(serialized_messages),
+                    "bound": self.max_context_chars,
+                    "message_chars": [len(json.dumps(m, ensure_ascii=False, separators=(",", ":"))) for m in messages],
+                    "message_roles": [str(m.get("role", "")) for m in messages],
+                })
+                raise ModelWorkerError("Model conversation exceeded the configured context bound", tool_receipts=tool_receipts, round_trace=round_trace)
             body: dict[str, Any] = {
                 "model": self.model,
                 "messages": messages,
