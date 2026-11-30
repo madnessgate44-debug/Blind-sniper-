@@ -61,6 +61,7 @@ jobs:
           BLIND_SNIPER_SLICE_LIVE_BASE_URL: http://127.0.0.1:8080/v1
           BLIND_SNIPER_SLICE_LIVE_MODEL: qwen2.5-coder-14b-instruct-q4_k_m
           BLIND_SNIPER_SLICE_LIVE_REQUIRE_PASS: "1"
+          BLIND_SNIPER_SLICE_WORKER_TIMEOUT: "1800"
           BLIND_SNIPER_SLICE_LIVE_SUMMARY_PATH: ${{ github.workspace }}/live-summary.json
         run: |
           set -euo pipefail
