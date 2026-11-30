@@ -233,7 +233,7 @@ def build_stack(
     worker = ModelWorker(
         invoker=invoker,
         max_concurrency=1,
-        timeout_seconds=worker_timeout_seconds,
+        timeout_seconds=max(worker_timeout_seconds, int(os.environ.get("BLIND_SNIPER_SLICE_WORKER_TIMEOUT", "0"))),
         max_retries=0,
     )
     host_policy = {
