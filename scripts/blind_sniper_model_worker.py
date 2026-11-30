@@ -110,21 +110,35 @@ class ModelTask:
 
 
 _FENCED_JSON = re.compile(r"^\s*(?:```(?:json)?\s*)?(\{.*\})\s*(?:```)?\s*$", re.DOTALL)
+_DELIMITED_BLOCK = re.compile(
+    r"(?:```(?:json)?\s*(\{.*?\})\s*```|" +
+    r"<tools>\s*(\{.*?\})\s*</tools>|" +
+    r"<tool_call>\s*(\{.*?\})\s*</tool_call>)",
+    re.DOTALL,
+)
 
 
 def _text_tool_calls(content: Any, allowlist: tuple[str, ...], round_index: int) -> list[dict[str, Any]]:
     """Accept a text-form tool call from open-weight models that ignore the
     structured tool_calls field. Strict: the whole message must be one JSON
     object with exactly the keys name and arguments, name must be allowlisted
-    and arguments must be an object. Anything else is treated as plain text.
+    and arguments must be an object. Alternatively, accepts the first delimited
+    block containing a JSON object. Anything else is treated as plain text.
     The tool runtime still enforces the allowlist, paths and permissions."""
     if not isinstance(content, str) or len(content) > 20000:
         return []
     match = _FENCED_JSON.match(content)
-    if not match:
+    json_str = None
+    if match:
+        json_str = match.group(1)
+    else:
+        block_match = _DELIMITED_BLOCK.search(content)
+        if block_match:
+            json_str = next(group for group in block_match.groups() if group is not None)
+    if not json_str:
         return []
     try:
-        data = json.loads(match.group(1))
+        data = json.loads(json_str.strip())
     except json.JSONDecodeError:
         return []
     if not isinstance(data, dict) or set(data) != {"name", "arguments"}:
