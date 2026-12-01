@@ -1,29 +1,41 @@
-Blind Sniper — Status
-What Exists (from facts; unverified = not confirmed by direct repo read)
-Repo: madnessgate44-debug/Blind-sniper-
-Purpose: Standalone OS — lets ChatGPT and Claude act like Codex/Claude Code on GitHub
-Components described: task queue, memory, daemon
-Test files: 29 (unverified pass/fail state)
-Model path: Gemini (unverified wired vs placeholder)
-Architecture doc: chatgpt-home/CODEX_RUNTIME_ARCHITECTURE.md (exists, unverified current)
-README: incorrectly describes the Noor app — known bug
-Gaps (stated)
-Production status: NO-GO
-Blocker 1: Secret configuration not done
-Blocker 2: ChatGPT bridge incomplete
-Blocker 3: README describes wrong app
-No dependency on Forge (confirmed)
-Goal
+# Blind Sniper — Status
 
-Any ChatGPT or Claude session can execute GitHub tasks autonomously via this runtime.
+Rebuilt from live evidence on 2026-12-01 (read-only audit). The previous version of this file was stale: it claimed 29 test files and a README describing the wrong app. Both are fixed.
 
-Single Tool
+## What exists (verified 2026-12-01)
 
-OpenHands — EXECUTION PAUSED. Tickets are queued only. Nothing runs until secrets are confirmed.
+- Repo: `madnessgate44-debug/Blind-sniper-`, 440 files, default branch `main` at `65e91444` (2026-12-01).
+- Purpose: standalone coding-agent runtime controlled from chat (ChatGPT / Claude) via a Cloudflare Worker MCP endpoint that dispatches a GitHub Actions coder.
+- Worker/coder path (JavaScript, `worker/` + `.github/coder/`): goal-only planning with validated scope, bounded repair loop (max 3 attempts), draft PR creation with real test counts and provenance hashes. Evidence: PR #144 (530 tests pass), PR #149 (538 tests pass), coder workflow run 20 SUCCESS (2026-11-30).
+- Worker test suite: 279/279 PASS locally on `65e91444` via `node --test worker/test_*.mjs` (run during audit, 2026-12-01).
+- Python runtime (`scripts/`, `api/`): daemon, durable queue, private task store, memory subsystem M1–M6 (capture, consolidation, lexical retrieval, agent handoff), MCP stdio server, browser adapter. 538 test functions across 46 files (static count; full pytest run not executed in this audit — the repo requires Python 3.12).
+- 17 active workflows; every execution workflow is manual (`workflow_dispatch`). Only compliance/environment checks run on push/PR.
+- Production: `https://blind-sniper-runtime.vercel.app/api/health` returns `worker: not_activated`, `task_execution_enabled: false` (checked 2026-12-01).
+- MCP endpoint `bs-mcp-status.madnessgate44.workers.dev/mcp` returns HTTP 401 without credentials — owner-only gate verified.
+- Auto-approve is limited to `scripts/` and `tests/` paths (PR #145, merged); no auto-merge to main. Gemini API key failover via `GEMINI_API_KEY_2` (PR #146, merged).
 
-How to Run
+## What is documentation only
 
-Unverified — do not run until audit complete and secrets resolved.
+- `chatgpt-home/`: 14 agent definitions, 14 skills, 30 vendored OpenHands skills, 19 OpenHands agent profiles — markdown definitions; no process executes them as independent agents.
+- `chatgpt-home/CURRENT_STATE.md`: last checkpoint 2026-11-17; roughly 25 PRs merged since. Not current.
+- Blind Sniper does not invoke Codex CLI anywhere in its code (grep over all `.py`/`.js`/`.mjs`, 2026-12-01). It is its own runtime; Codex on Cloud Shell is a separate project (issue #98, #100).
+- "Graph Memory": no repository, folder, note, or tool by that name exists anywhere in the owner's GitHub or memory vaults (checked 2026-12-01). What exists: wikilinks inside the `claude-second-brain` Obsidian vault, and this repo's lexical memory subsystem (M7 semantic/vector retrieval is deferred per `memory/README.md`).
 
-How to Test
-Unverified — 29 test files found, pass/fail unknown.
+## Gaps (verified blockers to "own Codex, driven from chat")
+
+1. No always-on host: the worker is not activated; every execution path is a manual workflow dispatch. A task sent from chat cannot start by itself.
+2. No proven ChatGPT-to-runtime call: the MCP endpoint exists and is owner-gated, but no live call from the ChatGPT app is verified. Issues #100 and #112 are open.
+3. One-shot tasks only: no multi-turn session, no target-repository parameter (OIDC is pinned to this repository and the coder workflow), and no merge step — 26 PRs are open, 24 of them drafts, none merged since 2026-11-30.
+4. Single engine on free-tier quota: Gemini free tier plus a failover key. Local 14B fallback is ~25 minutes per task and failed real-repo work more than once.
+5. Lexical memory only: no semantic retrieval, no graph, and no write-back to the shared vault after tasks.
+6. No test gate on main: the pytest gate is still a draft PR (#151); most open PRs never ran the Python suite.
+
+## How to run / test
+
+- Worker tests: `node --test worker/test_*.mjs` (279 tests).
+- Python tests: `python -m pytest tests -q` (requires Python 3.12; PR #151 adds this as a CI gate).
+- Production autonomous execution remains NO-GO until a persistent host and provider secrets are configured. Never paste secret values into chat or commit them.
+
+## Execution plan (approved by owner 2026-12-01)
+
+P0 truth baseline (this PR) → P1 quality gate (merge #151, protect main) → P2 one canonical execution path → P3 proven ChatGPT control (#112) → P4 multi-turn session parity, first target repo: Amina → P5 working memory (semantic + graph + write-back) → P6 free always-on host and 10 real tasks on owner repos.
