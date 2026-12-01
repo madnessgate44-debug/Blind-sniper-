@@ -1,0 +1,36 @@
+name: Pytest Gate
+
+# Runs the full test suite with pytest on every pull request and on pushes to main.
+# The Python version (3.12) and action pins match the existing workflows in this
+# directory. This workflow only reads the repository; it uses no secrets.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install pytest
+
+      - name: Run pytest
+        run: python -m pytest tests -q
