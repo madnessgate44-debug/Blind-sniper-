@@ -1,3 +1,5 @@
+Read madnessgate44-debug/claude-second-brain/AGENTS.md first (shared memory), then docs/BUILD-METHOD.md.
+
 # Agent Instructions
 
 Before any engineering task, read `ENGINEERING_EXECUTION_OS.md` in the repository root and, for this repository, `chatgpt-home/AUTHORITY_DELEGATION.md`. If a controlling file is missing or unreadable, stop and report BLOCKED.
