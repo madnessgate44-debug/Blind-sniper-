@@ -10,6 +10,10 @@ Vetted, free, open-source Claude Code / AgentSkills `SKILL.md` files, copied unm
 | marketingskills | github.com/coreyhaines31/marketingskills @2bf95ed | MIT | copywriting, page-cro, onboarding-cro, seo-audit, launch | Jahez, Noor, Drift copy and launch |
 | humanizer | github.com/blader/humanizer @a32f244 | MIT | 1 | natural-sounding writing |
 | understand-anything | github.com/Lum1104/Understand-Anything @b232f35 | MIT | 2 (SKILL.md only; plugin code not imported) | understanding a codebase |
+| mattpocock-skills | github.com/mattpocock/skills @e4bb5d9 | MIT | 24 (triage, tdd, diagnosing-bugs, code-review, handoff, to-spec, to-tickets, grilling, domain-modeling...) | engineering workflow, planning, review |
+| wshobson-agents | github.com/wshobson/agents @c96b5f6 | MIT | 28 (api design, testing patterns, python/js/typescript, CI, databases, security basics, debugging, git, error handling...) | everyday engineering reference |
 
 Not imported: Karpathy skills (no license file in the repo). Skills that need paid plans, API keys or hooks were skipped.
 Some skills refer to files or scripts that were not imported; treat those references as unavailable.
+
+Batch 2 (this PR update): +52 skills, total 80. SKILL.md files only, copied unmodified, each under 2.8k words. Skipped on purpose: skills that need hooks, paid APIs or offensive-security/crypto tooling, and two with shell patterns (gitops-workflow, langchain-architecture). Reference-only: nothing here runs or auto-loads.
