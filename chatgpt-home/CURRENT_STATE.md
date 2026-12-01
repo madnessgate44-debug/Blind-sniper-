@@ -1,3 +1,12 @@
+## Owner continuation checkpoint — 2026-12-01 (latest)
+
+- [V] P0 truth baseline: docs/STATUS.md rebuilt from live evidence (PR #154). The previous STATUS.md claimed 29 test files and a wrong-app README; both were stale.
+- [V] Worker/coder path verified producing real patches with real test counts: PR #144 (530 tests pass) and PR #149 (538 pass); coder workflow run 20 SUCCESS (2026-11-30). Worker suite 279/279 PASS locally on 65e91444 (`node --test worker/test_*.mjs`).
+- [V] Production remains health-only: /api/health reports worker `not_activated`, `task_execution_enabled=false`. The MCP endpoint returns HTTP 401 without credentials (owner-only gate verified).
+- [V] P0 hygiene: stale draft PRs #80, #81, #129, #130, #144, #147 and #149 closed with written reasons; open PR count down from 26 to 19 plus the new #154.
+- [B] Still blocking "own Codex from chat": no always-on host; no proven ChatGPT-to-runtime call (#100, #112 open); one-shot tasks only (no session, no target-repo parameter, no merge); pytest gate not merged (#151); memory lexical only (M7 deferred); no write-back to claude-second-brain.
+- [V] Owner approved the 7-phase execution plan on 2026-12-01: P0 truth baseline → P1 quality gate → P2 one canonical path → P3 proven ChatGPT control → P4 session parity (first target repo: Amina) → P5 working memory → P6 free always-on host + 10 real tasks.
+
 ## Owner continuation checkpoint — 2026-11-17 (latest)
 
 - [V] PR #63 added a manual-only Gemini Free-tier synthetic provider smoke workflow; PR #64 added workflow security-contract tests. Both are merged. No API key was configured and no live model call was made.
