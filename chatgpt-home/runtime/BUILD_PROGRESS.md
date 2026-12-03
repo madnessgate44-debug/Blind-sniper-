@@ -5,7 +5,8 @@
 - [V] PR #164 provides native bounded shell and durable multi-turn sessions; see `docs/openhands-audit/NEXT-BUILD.md`.
 - [V] Issue #112 comment #7377141319 records a narrow live ChatGPT Worker coder proof: status read + docs-only task → successful Actions run → draft PR #159. It does not prove direct ChatGPT access to the native Python runtime.
 - [STARTED] Branch `feat/native-skill-execution`: added `skills.execution.json`, `skill.run`, host gating, verification-only declarative steps, nested lease-bound receipts, registry validation and focused tests.
-- [U] Tests have not yet been run in this ChatGPT session. Exact-head CI and the required independent audit are pending. Do not mark the feature complete or merge before those gates pass.
+- [V] Exact-head PR CI passed: Runtime Registry run 47221095474 (557 tests, 2 skipped; registry and skill catalog validation PASS); Pytest Gate run 47221095333 (555 passed, 2 skipped, 104 subtests); Browser Adapter run 47221095409 (44 + 9 tests, two Chromium cycles, 36 correlated receipts); Environment Validation run 47221095303; OS Compliance run 47221095191; Memory Tests run 47221095255 (21 tests). All named workflows concluded success.
+- [U] The independent Claude audit required by the shared build rules is not available from this session. PR #165 remains draft and unmerged until that audit returns PASS.
 - [U] General external plugin adapters, multi-repository targeting, Worker provider parity, direct ChatGPT/native-runtime invocation, always-on hosting and cross-process crash recovery remain open.
 
 ## Native private persistence delivery — 2026-11-17
