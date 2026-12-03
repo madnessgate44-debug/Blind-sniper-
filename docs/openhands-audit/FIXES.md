@@ -47,7 +47,17 @@ These are real gaps against the Codex/Claude Code goals but are not one-commit f
 
 ## Merge status
 
-Branches are pushed and PRs opened (see PR links in the final report). A PR is merged only if its required checks are green; any PR left open is open because checks were not confirmed green at the time of this report, not because it is forgotten.
+All three PRs were merged to `main` after their required checks were green:
+
+| PR | Branch | Merge commit | Checks |
+|---|---|---|---|
+| #160 | `fix/planner-key-failover` | `264f6a7` | all green |
+| #161 | `fix/coder-path-validation` | `011ba4c` | all green |
+| #162 | `docs/openhands-audit` | `bb640a8` | all green |
+
+Evidence that the local-only coder-test failures are environmental, not code: on both code PRs the `blind-sniper-coder-flow-proof` workflow ran `prepare -> test (Docker sandbox) -> publish` and every job concluded **success**, and its `unit-tests` job (`node --test .github/coder/test_*.mjs` + `worker/test_*.mjs`) also passed in CI. The 20 failures seen in this sandbox are the `bwrap`-dependent tests, which fail only because `bwrap` is absent here.
+
+Post-merge `main` (`011ba4c`): `cd worker && node --test test_*.mjs` -> 282 pass, 0 fail; `python3 -m pytest tests -q` -> 534 passed, 2 skipped.
 
 COMPLIANCE HEADER
 - Outcome claimed: COMPLETED — two real defects fixed on branches with tests; design gaps documented and deferred with reasons.
