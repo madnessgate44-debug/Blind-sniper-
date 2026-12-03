@@ -15,6 +15,12 @@ Blind Sniper is a standalone AI operating system controlled through conversation
 - **Claude Code:** Load `claude-home/CLAUDE.md`
 - **Engineering rules:** `ENGINEERING_EXECUTION_OS.md`
 
+## Execution path
+
+The canonical execution path is: chat (ChatGPT or Claude) -> Cloudflare Worker MCP in `worker/` -> `.github/workflows/blind-sniper-coder.yml` -> draft pull request. The Python runtime under `scripts/` and `api/` is legacy: it is not an execution route any more, but its tests stay and keep running.
+
+On 2026-12-03, four workflows were disabled manually (`blind-sniper-executor.yml`, `blind-sniper-allowlisted-executor.yml`, `blind-sniper-live-local-model.yml`, and `blind-sniper-daemon-once-smoke.yml`) after the `agent_smoke` task kind was removed from the Worker task tools.
+
 ## GitHub Pages
 
 This repository also hosts a static preview of the Miss Noor app at:
