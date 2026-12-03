@@ -73,7 +73,7 @@ jobs:
           echo "patch_sha256=$PATCH_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload patch artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: patch
           path: |
@@ -81,7 +81,7 @@ jobs:
             ${{ runner.temp }}/flow/out/patch_sha256.txt
 
       - name: Upload edits artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edits
           path: ${{ runner.temp }}/flow/edits.json
@@ -149,7 +149,7 @@ jobs:
 
       - name: Upload test log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-log
           path: ${{ runner.temp }}/flow/out/test.log
@@ -249,7 +249,7 @@ jobs:
           echo "::notice title=FLOWPROOF::branch=$BR published=yes tests_exit_code=0 diff_stat=$DIFF_STAT_ONE_LINE"
 
       - name: Upload flow result artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flow-result
           path: ${{ runner.temp }}/flow/out/result.json
