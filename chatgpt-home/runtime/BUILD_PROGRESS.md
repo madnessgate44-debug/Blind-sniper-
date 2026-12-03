@@ -1,3 +1,13 @@
+## Owner continuation checkpoint — 2026-12-04
+
+- [V] Re-read governing repo instructions, OS v2.3, standing authority and the shared build rules. The Owner's current instruction resumes work; older Dec 1 paused-state notes are superseded for this session.
+- [V] Main baseline observed at `843230abf181db8230c0f87b97354cfdf9b9eeca` (PR #164).
+- [V] PR #164 provides native bounded shell and durable multi-turn sessions; see `docs/openhands-audit/NEXT-BUILD.md`.
+- [V] Issue #112 comment #7377141319 records a narrow live ChatGPT Worker coder proof: status read + docs-only task → successful Actions run → draft PR #159. It does not prove direct ChatGPT access to the native Python runtime.
+- [STARTED] Branch `feat/native-skill-execution`: added `skills.execution.json`, `skill.run`, host gating, verification-only declarative steps, nested lease-bound receipts, registry validation and focused tests.
+- [U] Tests have not yet been run in this ChatGPT session. Exact-head CI and the required independent audit are pending. Do not mark the feature complete or merge before those gates pass.
+- [U] General external plugin adapters, multi-repository targeting, Worker provider parity, direct ChatGPT/native-runtime invocation, always-on hosting and cross-process crash recovery remain open.
+
 ## Native private persistence delivery — 2026-11-17
 
 - [V] PR #65 merged at `66dc3e53ea4850bcca9801fa38b167579f910a92`. `GitHubPrivateObjectStore` writes immutable SHA-256-addressed JSON objects into a verified private repository; maximum object size 512 KiB; idempotent create-only writes; bounded conflict recovery; reads verify content hash.
