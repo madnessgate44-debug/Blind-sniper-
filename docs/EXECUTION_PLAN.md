@@ -25,11 +25,12 @@
 - Files: `.github/workflows/pytest-gate.yml`, repo ruleset settings.
 - Success proof: ruleset verified active (done); PR backlog list empty of stale drafts.
 
-## P2 — One canonical execution path
+## P2 — One canonical execution path — DEPLOY AUTOMATION DONE 2026-12-03
 
 - Problem: two runtimes coexist — the JS Worker+coder path (`worker/`, 5,242 lines, proven end-to-end) and the Python runtime (`scripts/`, `api/`, daemon, queue). 16 workflows duplicate executor/daemon concerns.
 - Plan: declare Worker+coder canonical in README/STATUS; archive or disable `blind-sniper-executor.yml`, `blind-sniper-allowlisted-executor.yml`, `blind-sniper-runtime.yml`, `blind-sniper-daemon-once-smoke.yml`, `blind-sniper-live-local-model.yml`; keep compliance, environment-validation, pytest-gate, coder, memory.
 - Files: `README.md`, `docs/STATUS.md`, `.github/workflows/*`.
+- Status 2026-12-03: deploy is automatic — `.github/workflows/deploy-worker.yml` runs on push to `main` (run `47049523395` green) and the live `/mcp` answers 401 with the OAuth challenge. Remaining: legacy workflow cleanup, naming one path in the docs, and reading the deployed Worker's own state.
 - Dependencies: none. Tests: both suites stay green while Python code remains.
 - Success proof: ≤8 active workflows; docs name one execution path; no dispatch route reaches the legacy path.
 
@@ -38,7 +39,7 @@
 - Problem: the MCP endpoint is owner-gated but no live call from the ChatGPT app is verified (issues #100, #112 open); Claude connector control unproven.
 - Plan: run a real task from a fresh ChatGPT (madnessgate44) session through `/mcp` → coder → draft PR, result returned in chat; repeat from the Claude free connector slot; close #100 and #112 with run evidence.
 - Files: `worker/worker.js` (`/mcp`), `worker/coder_routes.js`.
-- Dependencies: Cloudflare deploy token **expires 2026-12-05** — renew (owner action: vault login or new token) before any redeploy; Gemini free-tier quota.
+- Dependencies: Cloudflare deploy token renewed 2026-12-03 (expires 2027-12-03), so redeploys are unblocked; Gemini free-tier quota.
 - Success proof: Actions run id + draft PR link + the result text inside the chat session; #112 closed.
 
 ## P4 — Target-repo parameter + multi-turn sessions (first target: Amina)
@@ -62,12 +63,12 @@
 - Problem: worker not activated; all execution is manual dispatch; no persistent host.
 - Plan: activate a persistent free host per `ops/oracle-free/` (Oracle free tier + self-hosted runner bootstrap script already in repo) or Cloudflare free limits (100k req/day, 10 ms CPU); enable the daemon tool allowlist per `memory/README.md`; then dogfood: 10 consecutive real owner-repo tasks dispatched from chat with no human relay.
 - Files: `ops/oracle-free/`, `deploy/`, `worker/`.
-- Dependencies: P2–P4, token renewal.
+- Dependencies: P2–P4.
 - Success proof: health endpoint reports worker active and execution enabled; a 10-task log with green PRs.
 
 ## Risks and watch items
 
-- **Cloudflare deploy token expires 2026-12-05** — blocks redeploys; renewal is an owner action (vault login or fresh token). First hard deadline in this plan.
+- ~~Cloudflare deploy token expiry~~ resolved 2026-12-03: renewed, expires 2027-12-03. Deploy now runs automatically on push to `main`.
 - Gemini free-tier quota: failover key merged (#146) but a real 429 is unproven; only controlled fault-injection tests exist. Do not burn quota to force one.
 - Vercel deploy rate limiting observed (PR #136, 24 h).
 - GitHub Actions free limits (6 h/job); local 14B model ~25 min/task and unreliable on real repos.
@@ -78,5 +79,5 @@
 ## Priority order
 
 1. PR backlog triage (P1 remainder) — now, near-zero cost.
-2. Cloudflare token renewal — before 2026-12-05.
+2. P2 remainder: legacy workflow cleanup and one named execution path in the docs.
 3. P2 → P3 → P4 → P5 → P6.
