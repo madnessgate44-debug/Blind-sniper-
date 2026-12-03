@@ -9,7 +9,7 @@ Rebuilt from live evidence on 2026-12-01 (read-only audit). The previous version
 - Worker/coder path (JavaScript, `worker/` + `.github/coder/`): goal-only planning with validated scope, bounded repair loop (max 3 attempts), draft PR creation with real test counts and provenance hashes. Evidence: PR #144 (530 tests pass), PR #149 (538 tests pass), coder workflow run 20 SUCCESS (2026-11-30).
 - Worker test suite: 279/279 PASS locally on `65e91444` via `node --test worker/test_*.mjs` (run during audit, 2026-12-01).
 - Python runtime (`scripts/`, `api/`): daemon, durable queue, private task store, memory subsystem M1–M6 (capture, consolidation, lexical retrieval, agent handoff), MCP stdio server, browser adapter. 538 test functions across 46 files (static count; full pytest run not executed in this audit — the repo requires Python 3.12).
-- 17 active workflows; every execution workflow is manual (`workflow_dispatch`). Only compliance/environment checks run on push/PR.
+- On 2026-12-03, four workflows were disabled manually (`blind-sniper-executor.yml`, `blind-sniper-allowlisted-executor.yml`, `blind-sniper-live-local-model.yml`, and `blind-sniper-daemon-once-smoke.yml`) after the `agent_smoke` task kind was removed from the Worker task tools, leaving `blind-sniper-coder.yml` as the sole execution route and keeping `blind-sniper-runtime.yml` active only as a test/registry workflow dispatched by the `run_tests` tool.
 - Production: `https://blind-sniper-runtime.vercel.app/api/health` returns `worker: not_activated`, `task_execution_enabled: false` (checked 2026-12-01).
 - MCP endpoint `bs-mcp-status.madnessgate44.workers.dev/mcp` returns HTTP 401 without credentials — owner-only gate verified.
 - Auto-approve is limited to `scripts/` and `tests/` paths (PR #145, merged); no auto-merge to main. Gemini API key failover via `GEMINI_API_KEY_2` (PR #146, merged).
@@ -36,6 +36,8 @@ Rebuilt from live evidence on 2026-12-01 (read-only audit). The previous version
 - Python tests: `python -m pytest tests -q` (requires Python 3.12; PR #151 adds this as a CI gate).
 - Production autonomous execution remains NO-GO until a persistent host and provider secrets are configured. Never paste secret values into chat or commit them.
 
-## Execution plan (approved by owner 2026-12-01)
+## Execution plan (proposed 2026-12-02; P2 in progress since 2026-12-03)
+
+P2 status - the legacy dispatch workflows above are disabled, agent_smoke was removed from the Worker task tools, docs now name the canonical path; the remaining phase work is unchanged.
 
 P0 truth baseline (this PR) → P1 quality gate (merge #151, protect main) → P2 one canonical execution path → P3 proven ChatGPT control (#112) → P4 multi-turn session parity, first target repo: Amina → P5 working memory (semantic + graph + write-back) → P6 free always-on host and 10 real tasks on owner repos.
