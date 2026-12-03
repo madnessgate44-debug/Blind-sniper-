@@ -1,0 +1,1 @@
+The file public/preview-noor-rig-v02.html is the Noor character rig v0.2 preview page, and its overlay images live under public/noor/rig/.
