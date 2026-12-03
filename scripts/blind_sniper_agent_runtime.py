@@ -45,6 +45,7 @@ def dispatch_task(
     lease_seconds: int = 900,
     receipt_sink: Callable[[dict[str, Any]], None] | None = None,
     object_store: GitHubPrivateObjectStore | None = None,
+    prior_messages: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Enqueue (if new), claim, invoke and commit one correlated model task."""
     if not owner_id.strip():
@@ -85,7 +86,11 @@ def dispatch_task(
     if not claim:
         raise AgentRuntimeError("No pending task could be claimed")
     queue.heartbeat(task_id=task.task_id, owner_id=owner_id, lease_seconds=lease_seconds)
-    result = worker.run([spec], [replace(task, lease_owner_id=owner_id, lease_seconds=lease_seconds)])
+    result = worker.run(
+        [spec],
+        [replace(task, lease_owner_id=owner_id, lease_seconds=lease_seconds)],
+        prior_messages_by_task={task.task_id: prior_messages} if prior_messages is not None else None,
+    )
     receipt = result["receipts"][0]
     receipt["queue_attempt"] = claim["attempt"]
     receipt["lease_owner"] = owner_id

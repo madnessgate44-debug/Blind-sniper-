@@ -26,6 +26,16 @@ MAX_READ_BYTES = 256_000
 MAX_WRITE_BYTES = 128_000
 MAX_TOOL_OUTPUT_CHARS = 8_000
 MAX_COMMAND_TIMEOUT = 600
+MAX_SHELL_COMMAND_CHARS = 4_000
+DEFAULT_SHELL_ALLOWLIST = (
+    "python", "python3", "pytest", "ls", "cat", "head", "tail", "grep", "find",
+    "echo", "pwd", "wc", "sed", "sort", "uniq", "diff", "git", "node", "npm",
+    "make", "true", "false", "env",
+)
+SHELL_DENY_PATTERNS = (
+    "rm -rf /", "mkfs", ":(){", "dd if=", "chmod -r 777 /", "> /dev/sd",
+    "shutdown", "reboot", "halt", "poweroff",
+)
 
 TOOL_DEFINITIONS = {
     "repo.read_file": {
@@ -68,6 +78,22 @@ TOOL_DEFINITIONS = {
                     "command_id": {"type": "string", "enum": ["runtime-validator", "unit-tests"]},
                 },
                 "required": ["command_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "shell.run": {
+        "type": "function",
+        "function": {
+            "name": "shell.run",
+            "description": "Run one bounded shell command in the workspace root. Requires workspace_write permission, host BLIND_SNIPER_SHELL_ALLOWED=1, a first token on the host shell allowlist, and no destructive-command match. Use it for inspection and for running project tests.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "minLength": 1, "maxLength": MAX_SHELL_COMMAND_CHARS},
+                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_COMMAND_TIMEOUT},
+                },
+                "required": ["command"],
                 "additionalProperties": False,
             },
         },
@@ -247,6 +273,8 @@ class NativeToolRuntime:
                 raise NativeToolError("repo.write_file requires explicit exact allowed_paths")
         if any(name.startswith("repo.") for name in spec.tool_allowlist) and not spec.allowed_paths:
             raise NativeToolError("Repository tools require explicit allowed_paths")
+        if "shell.run" in spec.tool_allowlist and spec.permission_profile != "workspace_write":
+            raise NativeToolError("shell.run requires workspace_write permission")
         browser_write_tools = {"browser.click", "browser.fill", "browser.press"} & set(spec.tool_allowlist)
         if browser_write_tools:
             if spec.permission_profile != "workspace_write":
@@ -370,6 +398,77 @@ class NativeToolRuntime:
                 "timeout_seconds": self.command_timeout,
             }
 
+    def _run_shell(self, arguments: dict[str, Any], spec: Any) -> dict[str, Any]:
+        if spec.permission_profile != "workspace_write":
+            raise NativeToolError("shell.run requires workspace_write permission")
+        if os.environ.get("BLIND_SNIPER_SHELL_ALLOWED") != "1":
+            raise NativeToolError("Bounded shell is not enabled; the host must set BLIND_SNIPER_SHELL_ALLOWED=1")
+        command = arguments.get("command")
+        if not isinstance(command, str) or not command.strip():
+            raise NativeToolError("Shell command must be a non-empty string")
+        if len(command) > MAX_SHELL_COMMAND_CHARS:
+            raise NativeToolError(f"Shell command exceeds the {MAX_SHELL_COMMAND_CHARS}-character limit")
+        lowered = command.lower()
+        for pattern in SHELL_DENY_PATTERNS:
+            if pattern in lowered:
+                raise NativeToolError(f"Shell command matches a destructive-command denylist pattern: {pattern!r}")
+        tokens = command.strip().split()
+        index = 0
+        while index < len(tokens) and "=" in tokens[index] and tokens[index].split("=", 1)[0].isidentifier():
+            index += 1
+        if index >= len(tokens):
+            raise NativeToolError("Shell command has no executable token")
+        executable = os.path.basename(tokens[index])
+        configured = tuple(
+            item.strip() for item in os.environ.get("BLIND_SNIPER_SHELL_ALLOWLIST", "").split(",") if item.strip()
+        )
+        allowlist = configured or DEFAULT_SHELL_ALLOWLIST
+        if executable not in allowlist:
+            raise NativeToolError(f"Shell executable {executable!r} is not on the host shell allowlist")
+        timeout_seconds = arguments.get("timeout_seconds", min(30, self.command_timeout))
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int):
+            raise NativeToolError("timeout_seconds must be an integer")
+        if not 1 <= timeout_seconds <= self.command_timeout:
+            raise NativeToolError(f"timeout_seconds must be between 1 and {self.command_timeout}")
+        with tempfile.TemporaryDirectory(prefix="blind-sniper-shell-home-") as home:
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "PYTHONUNBUFFERED": "1",
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
+                "HOME": home,
+                "TMPDIR": tempfile.gettempdir(),
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+            try:
+                result = subprocess.run(
+                    ["/bin/sh", "-c", command],
+                    cwd=self.workspace_root,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+                return {
+                    "command": command,
+                    "status": "PASS" if result.returncode == 0 else "FAIL",
+                    "exit_code": result.returncode,
+                    "stdout_excerpt": redact(result.stdout or "")[-MAX_TOOL_OUTPUT_CHARS:],
+                    "stderr_excerpt": redact(result.stderr or "")[-MAX_TOOL_OUTPUT_CHARS:],
+                }
+            except subprocess.TimeoutExpired as exc:
+                stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                return {
+                    "command": command,
+                    "status": "TIMED_OUT",
+                    "exit_code": None,
+                    "stdout_excerpt": redact(stdout)[-MAX_TOOL_OUTPUT_CHARS:],
+                    "stderr_excerpt": redact(stderr)[-MAX_TOOL_OUTPUT_CHARS:],
+                    "timeout_seconds": timeout_seconds,
+                }
+
     def _run_browser(self, name: str, arguments: dict[str, Any], *, spec: Any, task: Any, run_id: str, tool_call_id: str) -> dict[str, Any]:
         if not os.environ.get("BLIND_SNIPER_BROWSER_ALLOWED_DOMAINS", "").strip():
             raise NativeToolError("Native browser host must configure BLIND_SNIPER_BROWSER_ALLOWED_DOMAINS")
@@ -491,6 +590,9 @@ class NativeToolRuntime:
                 status = "PASS"
             elif name == "verification.run":
                 result = self._run_verification(arguments)
+                status = "PASS" if result.get("status") == "PASS" else "FAIL"
+            elif name == "shell.run":
+                result = self._run_shell(arguments, spec)
                 status = "PASS" if result.get("status") == "PASS" else "FAIL"
             elif name == "agent.handoff":
                 result = self._create_agent_handoff(arguments, spec=spec, task=task, run_id=run_id, tool_call_id=tool_call_id)
