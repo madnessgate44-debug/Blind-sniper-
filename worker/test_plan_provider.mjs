@@ -219,3 +219,67 @@ test('empty text returns planner_failed', async () => {
 
   assert.deepEqual(result, { ok: false, error: 'planner_failed' });
 });
+
+test('Gemini 429 on first key fails over to GEMINI_API_KEY_2 and returns text', async () => {
+  const calls = [];
+  const fakeFetch = async (url, opts) => {
+    calls.push(opts.headers['x-goog-api-key']);
+    if (calls.length === 1) return { ok: false, status: 429 };
+    return {
+      ok: true,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: 'second-key-plan' }] } }] })
+    };
+  };
+
+  const env = {
+    GEMINI_API_KEY: 'key-one',
+    GEMINI_API_KEY_2: 'key-two',
+    GEMINI_MODEL: 'gemini-pro'
+  };
+
+  const provider = makePlanProvider(env, fakeFetch);
+  const result = await provider.planModel('hello');
+
+  assert.deepEqual(result, { ok: true, text: 'second-key-plan' });
+  assert.deepEqual(calls, ['key-one', 'key-two']);
+});
+
+test('Gemini 429 on both keys returns model_quota after two calls', async () => {
+  let callCount = 0;
+  const fakeFetch = async () => {
+    callCount++;
+    return { ok: false, status: 429 };
+  };
+
+  const env = {
+    GEMINI_API_KEY: 'key-one',
+    GEMINI_API_KEY_2: 'key-two',
+    GEMINI_MODEL: 'gemini-pro'
+  };
+
+  const provider = makePlanProvider(env, fakeFetch);
+  const result = await provider.planModel('hello');
+
+  assert.deepEqual(result, { ok: false, error: 'model_quota' });
+  assert.equal(callCount, 2);
+});
+
+test('non-quota error on first key does not fail over', async () => {
+  let callCount = 0;
+  const fakeFetch = async () => {
+    callCount++;
+    return { ok: false, status: 500 };
+  };
+
+  const env = {
+    GEMINI_API_KEY: 'key-one',
+    GEMINI_API_KEY_2: 'key-two',
+    GEMINI_MODEL: 'gemini-pro'
+  };
+
+  const provider = makePlanProvider(env, fakeFetch);
+  const result = await provider.planModel('hello');
+
+  assert.deepEqual(result, { ok: false, error: 'model_http_error' });
+  assert.equal(callCount, 1);
+});
