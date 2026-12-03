@@ -344,13 +344,17 @@
         "native_browser_snapshot",
         "native_browser_tabs",
         "native_browser_screenshot",
-        "host_approved_browser_mutations"
+        "host_approved_browser_mutations",
+        "bounded_shell_execution",
+        "durable_multi_turn_session"
       ],
       "limitations": [
-        "Registered tools: repo.read_file, repo.write_file, verification.run, browser.navigate, browser.snapshot, browser.get_url, browser.tabs, browser.screenshot, browser.click, browser.fill and browser.press.",
+        "Registered tools: repo.read_file, repo.write_file, verification.run, shell.run, browser.navigate, browser.snapshot, browser.get_url, browser.tabs, browser.screenshot, browser.click, browser.fill and browser.press.",
+        "shell.run is a bounded shell, not unrestricted: it requires workspace_write, host BLIND_SNIPER_SHELL_ALLOWED=1, a first-token allowlist (BLIND_SNIPER_SHELL_ALLOWLIST override), a destructive-command denylist, a timeout and an output cap. It runs in the workspace root with a sanitized environment (no inherited secrets).",
+        "Sessions are durable transcripts stored outside the repository; each turn is still one isolated model call with prior turns supplied explicitly as untrusted messages.",
         "Browser actions execute through the checked-in BrowserAdapter under the active queue lease; browser state and artifacts are stored outside the public repository.",
         "Browser navigation requires BLIND_SNIPER_BROWSER_ALLOWED_DOMAINS. Mutating browser tools additionally require workspace_write, a host approval reference and BLIND_SNIPER_BROWSER_WRITE_APPROVED=1.",
-        "No arbitrary shell, unrestricted filesystem, arbitrary network or external agent/browser tools are exposed.",
+        "No unrestricted shell, unrestricted filesystem, arbitrary network or external agent/browser tools are exposed.",
         "A live configured provider/browser host run and persistent cross-job browser session recovery remain unverified."
       ]
     },
