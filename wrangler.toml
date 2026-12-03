@@ -1,0 +1,32 @@
+name = "bs-mcp-status"
+main = "worker/worker.js"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+account_id = "ba2c161ac758d6180c74cc43488ea4cb"
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "2c92013974524cdc84eec1c11b333e3e"
+
+[[durable_objects.bindings]]
+name = "TASKS"
+class_name = "TaskStoreDO"
+script_name = "bs-mcp-status"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TaskStoreDO"]
+
+[vars]
+AUTO_APPROVE_POLICY = "docs-only-v1"
+AUTO_APPROVE_POLICY_CODE = "tested-code-v1"
+CODER_MAX_PER_DAY = "20"
+CODER_WORKFLOW_SHA = "11ec9a1a0e6e1a2cf64f6fe3946e808fd9621cee"
+GEMINI_MODEL = "gemini-flash-lite-latest"
+GH_OWNER = "madnessgate44-debug"
+GH_REPO = "Blind-sniper-"
+GH_REPO_ALLOWLIST = "Blind-sniper-"
+GH_TASK_REPO = "Blind-sniper-"
+GITHUB_CLIENT_ID = "Ov23likL1N0HtyMYaVAf"
+OWNER_LOGIN = "madnessgate44-debug"
+PUBLIC_BASE = "https://bs-mcp-status.madnessgate44.workers.dev"
