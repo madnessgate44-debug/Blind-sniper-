@@ -56,60 +56,68 @@ export function makePlanProvider(env, fetchImpl = globalThis.fetch) {
   }
 
   async function planModel(prompt) {
-    const apiKey = env.GEMINI_API_KEY;
+    const keys = [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2]
+      .filter((k) => typeof k === 'string' && k.length > 0);
     const model = env.GEMINI_MODEL;
 
-    if (!apiKey || !model || !modelRegex.test(model)) {
+    if (keys.length === 0 || !model || !modelRegex.test(model)) {
       return { ok: false, error: 'planner_unavailable' };
     }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    let sawQuota = false;
 
-    try {
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify({
-          contents: [{
-            role: 'user',
-            parts: [{ text: prompt }]
-          }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0
-          }
-        }),
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
+    for (const apiKey of keys) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-      if (res.status === 429) {
-        return { ok: false, error: 'model_quota' };
-      }
-      if (!res.ok) {
-        return { ok: false, error: 'model_http_error' };
-      }
+      try {
+        const res = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-goog-api-key': apiKey
+          },
+          body: JSON.stringify({
+            contents: [{
+              role: 'user',
+              parts: [{ text: prompt }]
+            }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0
+            }
+          }),
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
 
-      const data = await res.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (typeof text !== 'string' || text.length === 0) {
+        if (res.status === 429) {
+          sawQuota = true;
+          continue;
+        }
+        if (!res.ok) {
+          return { ok: false, error: 'model_http_error' };
+        }
+
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (typeof text !== 'string' || text.length === 0) {
+          return { ok: false, error: 'planner_failed' };
+        }
+
+        return { ok: true, text };
+      } catch (err) {
+        clearTimeout(timeoutId);
+        const msg = String(err?.message || '');
+        if (apiKey && msg.includes(apiKey)) {
+          // sanitize error
+        }
         return { ok: false, error: 'planner_failed' };
       }
-
-      return { ok: true, text };
-    } catch (err) {
-      clearTimeout(timeoutId);
-      const msg = String(err?.message || '');
-      if (apiKey && msg.includes(apiKey)) {
-        // sanitize error
-      }
-      return { ok: false, error: 'planner_failed' };
     }
+
+    return { ok: false, error: sawQuota ? 'model_quota' : 'planner_failed' };
   }
 
   return {
