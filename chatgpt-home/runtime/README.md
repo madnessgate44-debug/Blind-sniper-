@@ -20,10 +20,15 @@ Blind Sniper owns its OpenAI-compatible provider transport in `scripts/blind_sni
 and its bounded tool registry in `scripts/blind_sniper_tool_runtime.py`. The model receives only
 the tool schemas explicitly allowed by its task contract.
 
-Registered tools are limited to:
+Registered native tools include:
 - `repo.read_file` — task-path-scoped UTF-8 reads with redaction and size bounds.
 - `repo.write_file` — exact-path workspace writes under `workspace_write`; policy and workflow files are excluded.
 - `verification.run` — fixed runtime-validator and unit-test commands only.
+- `shell.run` — bounded host-enabled shell under the workspace-write profile and host executable policy.
+- `skill.run` — host-gated declarative skill execution; the current manifest permits only fixed verification operations.
+- `agent.handoff` and task-scoped native browser tools — subject to their existing lease, roster, domain and approval gates.
+
+The executable skill manifest is `chatgpt-home/runtime/skills.execution.json`; it is separate from the skill discovery/reference index. The first executable skill is `runtime-self-check`. The host must set `BLIND_SNIPER_SKILLS_ALLOWED=1`, and the agent must allowlist both `skill.run` and each nested native tool. The first implementation rejects shell, writes, arbitrary code, dynamic imports and network operations inside skill manifests. This is a narrow vertical slice, not general plugin execution.
 
 Every tool call is reserved against the current unexpired durable task lease before side effects and
 receives a terminal ledger receipt. There is no arbitrary shell, unrestricted filesystem, arbitrary network, Forge, OpenHands or external browser tool. The model can use the checked-in native Chromium adapter through lease-bound browser tools; navigation is domain-allowlisted and click/fill/press require host approval. Browser state and artifacts remain outside the public repository. R1/R3/R4 are contract-tested; a live configured provider host remains unverified. R2 same-host durable worker and interruption reconciliation are implemented, while private remote cross-host payload recovery remains unverified. Persistent browser hosting is unverified. R5 is PARTIAL: daemon code exists but no approved host service is active.
