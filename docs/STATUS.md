@@ -3,7 +3,7 @@
 - [VERIFIED] Main remains at `843230abf181db8230c0f87b97354cfdf9b9eeca` (PR #164: bounded native shell + durable multi-turn session). This is the last observed main commit before the current feature branch.
 - [VERIFIED] PR #112 remains open. A separate dedicated ChatGPT session proved live task-status read and one bounded docs-only coder task through MCP Worker → GitHub Actions → draft PR #159. This proves the narrow Worker coder route, not direct access to the native Python runtime.
 - [VERIFIED] The native Python runtime now has the merged session layer and bounded shell tool. No evidence establishes that this runtime is connected to ChatGPT in this current session or running on a persistent host.
-- [IN PROGRESS] Branch `feat/native-skill-execution` adds a manifest-driven `skill.run` vertical slice, host gate, nested lease-bound receipts, runtime validation and tests. It is not merged or accepted; exact-head CI and audit are pending.
+- [IN PROGRESS] Branch `feat/native-skill-execution` adds a manifest-driven `skill.run` vertical slice, host gate, nested lease-bound receipts, runtime validation and tests. It is not merged or accepted; exact-head CI passed (Runtime Registry #1072, Pytest Gate #25, Browser Adapter #367, Environment Validation #1112, OS Compliance #2853, Memory Tests #164); independent audit remains pending.
 - [NOT IMPLEMENTED] General external plugin adapters, multi-repository targeting and provider parity for the Worker coder remain future work.
 - [UNKNOWN] Always-on host, live native provider execution, cross-process crash consistency, and independent revocation/audit receipt requirements remain unproven or incomplete.
 
