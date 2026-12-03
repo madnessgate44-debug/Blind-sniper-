@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from blind_sniper_ledger import TaskLedger
 from blind_sniper_model_worker import AgentSpec, ModelTask
 from blind_sniper_tool_runtime import NativeToolError, NativeToolRuntime
+from blind_sniper_model_worker import _failing_receipt_tools
 from blind_sniper_worker import DurableQueue
 
 
@@ -108,6 +109,13 @@ class SkillExecutionTests(unittest.TestCase):
             result = self._execute()
         self.assertFalse(result["ok"])
         self.assertIn("not permitted", result["result"]["error"])
+
+    def test_successful_verification_skill_counts_as_final_verification(self):
+        receipts = [
+            {"tool_name": "repo.write_file", "status": "PASS"},
+            {"tool_name": "skill.run", "status": "PASS"},
+        ]
+        self.assertEqual(_failing_receipt_tools(receipts), [])
 
     def test_manifest_rejects_unknown_arguments(self):
         bad = json.loads(json.dumps(MANIFEST))
