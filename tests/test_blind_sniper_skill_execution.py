@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from blind_sniper_ledger import TaskLedger
 from blind_sniper_model_worker import AgentSpec, ModelTask
-from blind_sniper_tool_runtime import NativeToolRuntime
+from blind_sniper_tool_runtime import NativeToolError, NativeToolRuntime
 from blind_sniper_worker import DurableQueue
 
 
@@ -95,12 +95,10 @@ class SkillExecutionTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("not registered", result["result"]["error"])
 
-    def test_nested_tool_must_be_in_agent_allowlist(self):
+    def test_skill_tool_requires_its_nested_tool_in_agent_allowlist(self):
         spec = AgentSpec(agent_id="qa-verifier", tool_allowlist=("skill.run",))
-        with patch.dict(os.environ, {"BLIND_SNIPER_SKILLS_ALLOWED": "1"}):
-            result = self._execute(spec=spec)
-        self.assertFalse(result["ok"])
-        self.assertIn("not in this agent's allowlist", result["result"]["error"])
+        with self.assertRaisesRegex(NativeToolError, "requires verification.run"):
+            self._execute(spec=spec)
 
     def test_manifest_cannot_request_shell_or_repository_writes(self):
         bad = json.loads(json.dumps(MANIFEST))
