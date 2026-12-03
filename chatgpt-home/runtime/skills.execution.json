@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0.0",
+  "execution_policy": "declarative_native_tools_only",
+  "skills": [
+    {
+      "id": "runtime-self-check",
+      "description": "Run the native registry validator followed by the complete native Python unit-test suite.",
+      "steps": [
+        {
+          "id": "validate-registries",
+          "tool": "verification.run",
+          "arguments": {
+            "command_id": "runtime-validator"
+          }
+        },
+        {
+          "id": "run-unit-tests",
+          "tool": "verification.run",
+          "arguments": {
+            "command_id": "unit-tests"
+          }
+        }
+      ]
+    }
+  ]
+}
