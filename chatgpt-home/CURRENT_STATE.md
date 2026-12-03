@@ -3,7 +3,7 @@
 - [VERIFIED] Active default branch: main. Latest observed main commit: `843230abf181db8230c0f87b97354cfdf9b9eeca` (PR #164).
 - [VERIFIED] PR #164 added bounded native `shell.run` and durable multi-turn `SessionStore` / `run_session_turn`; prior-turn messages remain explicit untrusted context.
 - [VERIFIED] ChatGPT → Worker MCP → GitHub Actions → draft PR #159 was exercised in a separate dedicated ChatGPT session. Issue #112 remains open: independent revocation, a request-ID-scoped audit receipt and broader tool-scope proof remain outstanding.
-- [IN PROGRESS] Feature branch `feat/native-skill-execution` adds declarative native skill execution with `skill.run`, host opt-in, fixed verification-only steps and nested queue receipts. Not merged; CI/audit pending.
+- [IN PROGRESS] Feature branch `feat/native-skill-execution` adds declarative native skill execution with `skill.run`, host opt-in, fixed verification-only steps and nested queue receipts. Not merged; exact-head CI passed (557 unittest tests, 2 skipped; pytest 555 passed, 2 skipped, 104 subtests; browser adapter and supporting workflows green); independent audit pending.
 - [NOT IMPLEMENTED] General plugin adapters, multi-repository targeting and Worker provider-level engine swap.
 - [UNKNOWN] Direct ChatGPT invocation of the native Python runtime in this session, a persistent always-on host, and native provider live execution.
 
