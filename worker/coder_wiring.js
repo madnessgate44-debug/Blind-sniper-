@@ -56,7 +56,7 @@ function isValidRepoPath(p) {
     }
   }
   const segments = p.split('/');
-  if (segments.some((seg) => seg.length === 0 || seg === '..')) {
+  if (segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..' || seg.startsWith('.git'))) {
     return false;
   }
   return ALLOWED_FIRST_SEGMENTS.has(segments[0]);
