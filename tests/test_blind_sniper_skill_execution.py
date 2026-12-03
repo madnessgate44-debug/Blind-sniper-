@@ -117,6 +117,41 @@ class SkillExecutionTests(unittest.TestCase):
         ]
         self.assertEqual(_failing_receipt_tools(receipts), [])
 
+    def test_host_skill_allowlist_can_narrow_enabled_skills(self):
+        with patch.dict(os.environ, {
+            "BLIND_SNIPER_SKILLS_ALLOWED": "1",
+            "BLIND_SNIPER_SKILL_ALLOWLIST": "another-skill",
+        }):
+            result = self._execute()
+        self.assertFalse(result["ok"])
+        self.assertIn("host skill allowlist", result["result"]["error"])
+
+    def test_manifest_rejects_symlink_traversal(self):
+        outside = self.root / "outside-manifest.json"
+        outside.write_text(json.dumps(MANIFEST), encoding="utf-8")
+        self.manifest_path.unlink()
+        self.manifest_path.symlink_to(outside)
+        with patch.dict(os.environ, {"BLIND_SNIPER_SKILLS_ALLOWED": "1"}):
+            result = self._execute()
+        self.assertFalse(result["ok"])
+        self.assertIn("symlinks", result["result"]["error"])
+
+    def test_manifest_size_is_bounded(self):
+        self.manifest_path.write_text(" " * 64001, encoding="utf-8")
+        with patch.dict(os.environ, {"BLIND_SNIPER_SKILLS_ALLOWED": "1"}):
+            result = self._execute()
+        self.assertFalse(result["ok"])
+        self.assertIn("size limit", result["result"]["error"])
+
+    def test_manifest_rejects_non_string_command_identifier(self):
+        bad = json.loads(json.dumps(MANIFEST))
+        bad["skills"][0]["steps"][0]["arguments"]["command_id"] = {"unexpected": "object"}
+        self.manifest_path.write_text(json.dumps(bad), encoding="utf-8")
+        with patch.dict(os.environ, {"BLIND_SNIPER_SKILLS_ALLOWED": "1"}):
+            result = self._execute()
+        self.assertFalse(result["ok"])
+        self.assertIn("not permitted", result["result"]["error"])
+
     def test_manifest_rejects_unknown_arguments(self):
         bad = json.loads(json.dumps(MANIFEST))
         bad["skills"][0]["steps"][0]["arguments"]["command"] = "curl example.com"
