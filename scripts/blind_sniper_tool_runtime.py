@@ -27,6 +27,7 @@ MAX_WRITE_BYTES = 128_000
 MAX_TOOL_OUTPUT_CHARS = 8_000
 MAX_COMMAND_TIMEOUT = 600
 MAX_SHELL_COMMAND_CHARS = 4_000
+MAX_SKILL_MANIFEST_BYTES = 64_000
 DEFAULT_SHELL_ALLOWLIST = (
     "python", "python3", "pytest", "ls", "cat", "head", "tail", "grep", "find",
     "echo", "pwd", "wc", "sed", "sort", "uniq", "diff", "git", "node", "npm",
@@ -94,6 +95,21 @@ TOOL_DEFINITIONS = {
                     "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_COMMAND_TIMEOUT},
                 },
                 "required": ["command"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "skill.run": {
+        "type": "function",
+        "function": {
+            "name": "skill.run",
+            "description": "Execute one host-enabled, predeclared native skill workflow. The skill manifest may invoke only explicitly allowlisted native verification tools; it cannot run arbitrary code, shell, network, or writes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "skill_id": {"type": "string", "minLength": 1, "maxLength": 64},
+                },
+                "required": ["skill_id"],
                 "additionalProperties": False,
             },
         },
@@ -273,6 +289,8 @@ class NativeToolRuntime:
                 raise NativeToolError("repo.write_file requires explicit exact allowed_paths")
         if any(name.startswith("repo.") for name in spec.tool_allowlist) and not spec.allowed_paths:
             raise NativeToolError("Repository tools require explicit allowed_paths")
+        if "skill.run" in spec.tool_allowlist and "verification.run" not in spec.tool_allowlist:
+            raise NativeToolError("skill.run requires verification.run in the same agent allowlist")
         if "shell.run" in spec.tool_allowlist and spec.permission_profile != "workspace_write":
             raise NativeToolError("shell.run requires workspace_write permission")
         browser_write_tools = {"browser.click", "browser.fill", "browser.press"} & set(spec.tool_allowlist)
@@ -469,6 +487,125 @@ class NativeToolRuntime:
                     "timeout_seconds": timeout_seconds,
                 }
 
+    def _load_skill_definition(self, skill_id: str) -> dict[str, Any]:
+        if not isinstance(skill_id, str) or not skill_id.strip():
+            raise NativeToolError("skill_id must be a non-empty string")
+        manifest_path = self.workspace_root / "chatgpt-home" / "runtime" / "skills.execution.json"
+        cursor = self.workspace_root
+        for part in ("chatgpt-home", "runtime", "skills.execution.json"):
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise NativeToolError("Native skill execution manifest cannot traverse symlinks")
+        try:
+            resolved_manifest = manifest_path.resolve(strict=True)
+            resolved_manifest.relative_to(self.workspace_root)
+            if not resolved_manifest.is_file():
+                raise NativeToolError("Native skill execution manifest must be a regular file")
+            raw_manifest = resolved_manifest.read_bytes()
+            if len(raw_manifest) > MAX_SKILL_MANIFEST_BYTES:
+                raise NativeToolError("Native skill execution manifest exceeds the size limit")
+            manifest = json.loads(raw_manifest.decode("utf-8"))
+        except NativeToolError:
+            raise
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise NativeToolError("Native skill execution manifest is missing or invalid") from exc
+        if (
+            not isinstance(manifest, dict)
+            or set(manifest) != {"schema_version", "execution_policy", "skills"}
+            or manifest.get("schema_version") != "1.0.0"
+            or manifest.get("execution_policy") != "declarative_native_tools_only"
+            or not isinstance(manifest.get("skills"), list)
+            or len(manifest["skills"]) > 50
+        ):
+            raise NativeToolError("Native skill execution manifest has an unsupported shape or policy")
+        matches = []
+        seen_ids: set[str] = set()
+        for row in manifest["skills"]:
+            if not isinstance(row, dict) or set(row) != {"id", "description", "steps"}:
+                raise NativeToolError("Native skill manifest entries must contain only id, description and steps")
+            identifier = row.get("id")
+            description = row.get("description")
+            steps = row.get("steps")
+            if (
+                not isinstance(identifier, str)
+                or not identifier
+                or len(identifier) > 64
+                or identifier in seen_ids
+                or not isinstance(description, str)
+                or not description.strip()
+                or len(description) > 512
+                or not isinstance(steps, list)
+                or not 1 <= len(steps) <= 8
+            ):
+                raise NativeToolError("Native skill manifest contains an invalid or duplicate skill")
+            seen_ids.add(identifier)
+            checked_steps = []
+            seen_step_ids: set[str] = set()
+            for step in steps:
+                if not isinstance(step, dict) or set(step) != {"id", "tool", "arguments"}:
+                    raise NativeToolError("Native skill steps must contain only id, tool and arguments")
+                step_id, tool_name, arguments = step.get("id"), step.get("tool"), step.get("arguments")
+                if (
+                    not isinstance(step_id, str)
+                    or not step_id
+                    or len(step_id) > 64
+                    or step_id in seen_step_ids
+                    or tool_name != "verification.run"
+                    or not isinstance(arguments, dict)
+                    or set(arguments) != {"command_id"}
+                    or not isinstance(arguments.get("command_id"), str)
+                    or arguments.get("command_id") not in COMMANDS
+                ):
+                    raise NativeToolError("Native skill step is not permitted or has invalid arguments")
+                seen_step_ids.add(step_id)
+                checked_steps.append({"id": step_id, "tool": tool_name, "arguments": dict(arguments)})
+            if identifier == skill_id:
+                matches.append({"id": identifier, "description": description, "steps": checked_steps})
+        if len(matches) != 1:
+            raise NativeToolError(f"Native skill {skill_id!r} is not registered")
+        return matches[0]
+
+    def _run_skill(
+        self, arguments: dict[str, Any], *, spec: Any, task: Any,
+        run_id: str, tool_call_id: str,
+    ) -> dict[str, Any]:
+        if os.environ.get("BLIND_SNIPER_SKILLS_ALLOWED") != "1":
+            raise NativeToolError("Native skill execution is disabled; host must set BLIND_SNIPER_SKILLS_ALLOWED=1")
+        skill_id = arguments.get("skill_id")
+        skill = self._load_skill_definition(skill_id)
+        configured = os.environ.get("BLIND_SNIPER_SKILL_ALLOWLIST", "").strip()
+        if configured:
+            allowed_skills = {item.strip() for item in configured.split(",") if item.strip()}
+            if skill_id not in allowed_skills:
+                raise NativeToolError("Native skill is not on the host skill allowlist")
+        steps = []
+        for index, step in enumerate(skill["steps"], start=1):
+            tool_name = step["tool"]
+            if tool_name not in spec.tool_allowlist:
+                raise NativeToolError(f"Skill step tool {tool_name!r} is not in this agent's allowlist")
+            nested_id = "skill-" + hashlib.sha256(
+                f"{task.task_id}:{run_id}:{tool_call_id}:{step['id']}:{index}".encode("utf-8")
+            ).hexdigest()[:24]
+            result = self.execute(
+                name=tool_name,
+                arguments=step["arguments"],
+                spec=spec,
+                task=task,
+                run_id=run_id,
+                tool_call_id=nested_id,
+            )
+            step_result = {
+                "step_id": step["id"],
+                "tool_name": tool_name,
+                "status": "PASS" if result.get("ok") else "FAIL",
+                "result": result.get("result", {}),
+                "receipt": result.get("receipt", {}),
+            }
+            steps.append(step_result)
+            if not result.get("ok"):
+                return {"skill_id": skill_id, "status": "FAIL", "steps": steps}
+        return {"skill_id": skill_id, "status": "PASS", "steps": steps}
+
     def _run_browser(self, name: str, arguments: dict[str, Any], *, spec: Any, task: Any, run_id: str, tool_call_id: str) -> dict[str, Any]:
         if not os.environ.get("BLIND_SNIPER_BROWSER_ALLOWED_DOMAINS", "").strip():
             raise NativeToolError("Native browser host must configure BLIND_SNIPER_BROWSER_ALLOWED_DOMAINS")
@@ -590,6 +727,9 @@ class NativeToolRuntime:
                 status = "PASS"
             elif name == "verification.run":
                 result = self._run_verification(arguments)
+                status = "PASS" if result.get("status") == "PASS" else "FAIL"
+            elif name == "skill.run":
+                result = self._run_skill(arguments, spec=spec, task=task, run_id=run_id, tool_call_id=tool_call_id)
                 status = "PASS" if result.get("status") == "PASS" else "FAIL"
             elif name == "shell.run":
                 result = self._run_shell(arguments, spec)

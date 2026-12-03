@@ -41,6 +41,7 @@ def main() -> int:
     agents = load_json(RUNTIME / "agents.json")
     workflows = load_json(RUNTIME / "workflows.json")
     skills = load_json(RUNTIME / "skills.index.json")
+    executable_skills = load_json(RUNTIME / "skills.execution.json")
     task = load_json(RUNTIME / "templates" / "TASK_ENVELOPE.json")
     receipt = load_json(RUNTIME / "templates" / "RUN_RECEIPT.json")
     authority = load_json(RUNTIME / "authority.json")
@@ -98,6 +99,53 @@ def main() -> int:
     check_unique(workflow_rows, "id", "workflows")
     if len(skill_names) != len(set(skill_names)):
         fail("skills.index.json: duplicate skill names")
+
+    execution_rows = executable_skills.get("skills", [])
+    if (
+        executable_skills.get("schema_version") != "1.0.0"
+        or executable_skills.get("execution_policy") != "declarative_native_tools_only"
+        or not isinstance(execution_rows, list)
+        or len(execution_rows) > 50
+    ):
+        fail("skills.execution.json: unsupported schema, policy or skills list")
+        execution_rows = []
+    execution_skill_ids: set[str] = set()
+    for skill in execution_rows:
+        if not isinstance(skill, dict) or set(skill) != {"id", "description", "steps"}:
+            fail("skills.execution.json: each skill must contain only id, description and steps")
+            continue
+        skill_id = skill.get("id")
+        description = skill.get("description")
+        steps = skill.get("steps")
+        if (
+            not isinstance(skill_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", skill_id)
+            or skill_id in execution_skill_ids
+            or not isinstance(description, str) or not description.strip() or len(description) > 512
+            or not isinstance(steps, list) or not 1 <= len(steps) <= 8
+        ):
+            fail("skills.execution.json: invalid or duplicate skill metadata/steps")
+            continue
+        execution_skill_ids.add(skill_id)
+        step_ids: set[str] = set()
+        for step in steps:
+            if not isinstance(step, dict) or set(step) != {"id", "tool", "arguments"}:
+                fail(f"skill {skill_id}: each step must contain only id, tool and arguments")
+                continue
+            step_id = step.get("id")
+            arguments = step.get("arguments")
+            if (
+                not isinstance(step_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", step_id)
+                or step_id in step_ids
+                or step.get("tool") != "verification.run"
+                or not isinstance(arguments, dict)
+                or set(arguments) != {"command_id"}
+                or not isinstance(arguments.get("command_id"), str)
+                or arguments.get("command_id") not in {"runtime-validator", "unit-tests"}
+            ):
+                fail(f"skill {skill_id}: step is outside the native verification-only execution policy")
+                continue
+            step_ids.add(step_id)
+
 
     adapter_ids = {row.get("id") for row in adapters}
     profile_ids = {row.get("id") for row in profile_rows}

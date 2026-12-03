@@ -132,12 +132,12 @@ def _failing_receipt_tools(receipts: list[dict[str, Any]]) -> list[str]:
     """Return unique failing tool names, forgiving only superseded red verifications."""
     verification_indices = [
         index for index, receipt in enumerate(receipts)
-        if receipt.get("tool_name") == "verification.run"
+        if receipt.get("tool_name") in {"verification.run", "skill.run"}
     ]
     last_verification_index = verification_indices[-1] if verification_indices else None
     mutating_indices = [
         index for index, receipt in enumerate(receipts)
-        if receipt.get("tool_name") not in {"repo.read_file", "verification.run"}
+        if receipt.get("tool_name") not in {"repo.read_file", "verification.run", "skill.run"}
     ]
     last_mutating_index = max(mutating_indices, default=-1)
     final_verification_pass = (
@@ -152,7 +152,7 @@ def _failing_receipt_tools(receipts: list[dict[str, Any]]) -> list[str]:
             continue
         forgiven = False
         if (
-            receipt.get("tool_name") == "verification.run"
+            receipt.get("tool_name") in {"verification.run", "skill.run"}
             and receipt.get("failure_kind") == "verification_failed"
             and final_verification_pass
             and last_verification_index is not None

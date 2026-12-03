@@ -1,3 +1,14 @@
+## Owner continuation checkpoint — 2026-12-04
+
+- [V] Re-read governing repo instructions, OS v2.3, standing authority and the shared build rules. The Owner's current instruction resumes work; older Dec 1 paused-state notes are superseded for this session.
+- [V] Main baseline observed at `843230abf181db8230c0f87b97354cfdf9b9eeca` (PR #164).
+- [V] PR #164 provides native bounded shell and durable multi-turn sessions; see `docs/openhands-audit/NEXT-BUILD.md`.
+- [V] Issue #112 comment #7377141319 records a narrow live ChatGPT Worker coder proof: status read + docs-only task → successful Actions run → draft PR #159. It does not prove direct ChatGPT access to the native Python runtime.
+- [STARTED] Branch `feat/native-skill-execution`: added `skills.execution.json`, `skill.run`, host gating, verification-only declarative steps, nested lease-bound receipts, registry validation and focused tests.
+- [V] Exact-head PR CI passed: Runtime Registry run 47221095474 (561 tests, 2 skipped; registry and skill catalog validation PASS); Pytest Gate run 47221095333 (559 passed, 2 skipped, 104 subtests); Browser Adapter run 47221095409 (44 + 9 tests, two Chromium cycles, 36 correlated receipts); Environment Validation run 47221095303; OS Compliance run 47221095191; Memory Tests run 47221095255 (21 tests). All named workflows concluded success.
+- [U] The independent Claude audit required by the shared build rules is not available from this session. PR #165 remains draft and unmerged until that audit returns PASS.
+- [U] General external plugin adapters, multi-repository targeting, Worker provider parity, direct ChatGPT/native-runtime invocation, always-on hosting and cross-process crash recovery remain open.
+
 ## Native private persistence delivery — 2026-11-17
 
 - [V] PR #65 merged at `66dc3e53ea4850bcca9801fa38b167579f910a92`. `GitHubPrivateObjectStore` writes immutable SHA-256-addressed JSON objects into a verified private repository; maximum object size 512 KiB; idempotent create-only writes; bounded conflict recovery; reads verify content hash.
