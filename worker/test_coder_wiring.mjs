@@ -225,6 +225,8 @@ describe('makeCoderDeps', () => {
         ['tests\\a.js'],
         ['tests//a.js'],
         ['tests/bad\nname.js'],
+        ['tests/./a.js'],
+        ['tests/.git/config'],
       ];
 
       for (const bad of badInputs) {
