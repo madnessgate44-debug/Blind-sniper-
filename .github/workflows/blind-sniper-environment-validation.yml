@@ -7,11 +7,6 @@ on:
       - "scripts/validate_codex_config.py"
       - ".github/workflows/blind-sniper-environment-validation.yml"
   pull_request:
-    paths:
-      - "chatgpt-home/**"
-      - "scripts/check-blind-sniper-environment.mjs"
-      - "scripts/validate_codex_config.py"
-      - ".github/workflows/blind-sniper-environment-validation.yml"
   workflow_dispatch:
 permissions:
   contents: read
