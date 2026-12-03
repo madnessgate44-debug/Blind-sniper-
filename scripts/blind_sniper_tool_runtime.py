@@ -27,6 +27,7 @@ MAX_WRITE_BYTES = 128_000
 MAX_TOOL_OUTPUT_CHARS = 8_000
 MAX_COMMAND_TIMEOUT = 600
 MAX_SHELL_COMMAND_CHARS = 4_000
+MAX_SKILL_MANIFEST_BYTES = 64_000
 DEFAULT_SHELL_ALLOWLIST = (
     "python", "python3", "pytest", "ls", "cat", "head", "tail", "grep", "find",
     "echo", "pwd", "wc", "sed", "sort", "uniq", "diff", "git", "node", "npm",
@@ -490,9 +491,23 @@ class NativeToolRuntime:
         if not isinstance(skill_id, str) or not skill_id.strip():
             raise NativeToolError("skill_id must be a non-empty string")
         manifest_path = self.workspace_root / "chatgpt-home" / "runtime" / "skills.execution.json"
+        cursor = self.workspace_root
+        for part in ("chatgpt-home", "runtime", "skills.execution.json"):
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise NativeToolError("Native skill execution manifest cannot traverse symlinks")
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            resolved_manifest = manifest_path.resolve(strict=True)
+            resolved_manifest.relative_to(self.workspace_root)
+            if not resolved_manifest.is_file():
+                raise NativeToolError("Native skill execution manifest must be a regular file")
+            raw_manifest = resolved_manifest.read_bytes()
+            if len(raw_manifest) > MAX_SKILL_MANIFEST_BYTES:
+                raise NativeToolError("Native skill execution manifest exceeds the size limit")
+            manifest = json.loads(raw_manifest.decode("utf-8"))
+        except NativeToolError:
+            raise
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise NativeToolError("Native skill execution manifest is missing or invalid") from exc
         if (
             not isinstance(manifest, dict)
