@@ -11,7 +11,7 @@ Owner decision: Blind Sniper must become a general multi-repo agent with a sessi
 
 The session and bounded shell design and evidence are recorded in the merged PR #164 and the commit history. Remaining limitations: cross-process crash consistency between queue and transcript, and the coarse first-token shell allowlist / absent network-egress policy.
 
-## Item 2 — Native skill execution (vertical slice; CI pending)
+## Item 2 — Native skill execution (vertical slice; exact-head CI passed, independent audit pending)
 
 ### Goal
 Turn a registered native skill into a real, bounded sequence of native tool calls. Skill definitions must not gain authority from their text or choose arbitrary code, tools, paths, network destinations, or permissions.
@@ -28,7 +28,7 @@ Turn a registered native skill into a real, bounded sequence of native tool call
 - Executable skill steps are restricted to verification.run with the two fixed command IDs. No shell, repository writes, arbitrary Python, dynamic imports, arbitrary network, or browser operations can be invoked through a skill.
 - The 14 native skill documents and 33 mirrored reference skill files remain guidance/reference material unless separately represented in the executable manifest.
 - External plugins are **not** implemented by this skill runner. They require separately reviewed native adapters and must not turn imported plugin files into executable code.
-- The feature is not accepted until the PR's exact-head CI and focused tests pass and the diff receives the required audit.
+- Exact-head CI and focused tests have passed (PR #165); the feature remains unaccepted until the required independent audit returns PASS.
 
 ## Items 3–4 (not built)
 
