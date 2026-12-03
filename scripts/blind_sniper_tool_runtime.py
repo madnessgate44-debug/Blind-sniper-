@@ -538,6 +538,7 @@ class NativeToolRuntime:
                     or tool_name != "verification.run"
                     or not isinstance(arguments, dict)
                     or set(arguments) != {"command_id"}
+                    or not isinstance(arguments.get("command_id"), str)
                     or arguments.get("command_id") not in COMMANDS
                 ):
                     raise NativeToolError("Native skill step is not permitted or has invalid arguments")
