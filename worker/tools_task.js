@@ -6,7 +6,6 @@ export const WORKFLOWS = {
     'blind-sniper-environment-validation.yml',
     'engineering-execution-os-compliance.yml',
   ],
-  agent_smoke: ['blind-sniper-daemon-once-smoke.yml'],
   coder_change: ['blind-sniper-coder.yml'],
 };
 
@@ -125,7 +124,7 @@ export const TASK_TOOLS = [
       type: 'object',
       properties: {
         title: { type: 'string', minLength: 1, maxLength: 200 },
-        kind: { type: 'string', enum: ['run_tests', 'agent_smoke', 'coder_change'] },
+        kind: { type: 'string', enum: ['run_tests', 'coder_change'] },
         spec_goal: { type: 'string', maxLength: 4000, optional: true },
         spec_paths: { type: 'string', maxLength: 1200, optional: true },
         plan_sha256: { type: 'string', pattern: '^[0-9a-f]{64}$', optional: true },
@@ -856,4 +855,4 @@ export async function callTaskTool(name, args, ctx) {
     console.error(`Internal error in callTaskTool for ${name}:`, e);
     return { ok: false, error: 'internal_error' };
   }
-}
+                              }
