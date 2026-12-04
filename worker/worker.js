@@ -8,6 +8,7 @@ import { makeCoderDeps } from './coder_wiring.js';
 import { withPlanProvider } from './plan_wiring.js';
 import { buildReceipt, receiptLogLine, withReceipt } from './audit_receipt.js';
 import { storeReceipt, handleDashboard } from './dashboard.js';
+import { recordRejection } from './reject_receipt.js';
 export { TaskStoreDO } from './do_entry.js';
 
 const BASE = 'https://bs-mcp-status.madnessgate44.workers.dev';
@@ -418,7 +419,7 @@ const defaultHandler = {
   }
 };
 
-export default new OAuthProvider({
+const provider = new OAuthProvider({
   apiRoute: '/mcp',
   apiHandler,
   defaultHandler,
@@ -433,3 +434,13 @@ export default new OAuthProvider({
     authorization_servers: [BASE]
   }
 });
+
+export default {
+  async fetch(request, env, ctx) {
+    const response = await provider.fetch(request, env, ctx);
+    if (response.status === 401) {
+      ctx.waitUntil(recordRejection(request, response, env));
+    }
+    return response;
+  }
+};
