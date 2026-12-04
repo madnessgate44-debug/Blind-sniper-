@@ -210,7 +210,7 @@ export async function handleDashboard(request, env, deps) {
     const repo = await getRepoState(env, fetchImpl, nowIso);
     return json({
       served_at: nowIso,
-      worker: { service: 'bs-mcp-status', task_execution_enabled: Boolean(env.GH_ACTIONS_TOKEN && env.TASKS), receipt_store: 'KV (OAUTH_KV), 30 day expiry' },
+      worker: { service: 'bs-mcp-status', worker: 'not_activated', worker_note: 'no autonomous coding worker or daemon is running', task_backend: 'allowlisted_workflow_dispatcher_owner_approval_required_no_model_coder', dispatch_configured: Boolean(env.GH_ACTIONS_TOKEN && env.TASKS), receipt_store: 'KV (OAUTH_KV), 30 day expiry' },
       summary: summarize(all.receipts),
       recent: all.receipts,
       repo
@@ -254,7 +254,7 @@ const m=r.merged_prs;if(m.error)line(n,'Merged PRs','unavailable ('+m.error+')',
 const c=r.last_commit;if(c.error)line(n,'Last commit','unavailable ('+c.error+')','bad');else if(!c.none){const x=el('div');x.appendChild(el('span','Last commit: ','muted'));link(x,c.sha+' '+c.message,c.url);n.appendChild(x);line(n,'at',c.at)}}
 async function state(){const res=await fetch('/api/state');if(!res.ok){$('stamp').textContent='state error '+res.status;return}const s=await res.json();last=s;
 $('stamp').textContent='updated '+s.served_at;
-const w=$('worker');clear(w);line(w,'service',s.worker.service);line(w,'task execution enabled',String(s.worker.task_execution_enabled),s.worker.task_execution_enabled?'ok':'bad');line(w,'receipt store',s.worker.receipt_store);line(w,'receipts in view',String(s.summary.total));
+const w=$('worker');clear(w);line(w,'service',s.worker.service);line(w,'worker (status tool)',s.worker.worker,'bad');line(w,'note',s.worker.worker_note);line(w,'task backend',s.worker.task_backend);line(w,'dispatch configured (credentials present, not a running coder)',String(s.worker.dispatch_configured));line(w,'receipt store',s.worker.receipt_store);line(w,'receipts in view',String(s.summary.total));
 const t=$('tools');clear(t);const names=Object.keys(s.summary.per_tool).sort();if(!names.length)t.appendChild(el('div','No calls recorded yet.','muted'));
 names.forEach(k=>{const v=s.summary.per_tool[k];const d=el('div');d.appendChild(el('span',k+': '+v.total+' calls'));if(v.failed)d.appendChild(el('span',' / '+v.failed+' failed','bad'));t.appendChild(d)});
 const f=$('fails');clear(f);const fb=$('failbanner');clear(fb);

@@ -114,3 +114,16 @@ test('page inline script is valid JavaScript', () => {
   assert.ok(m);
   new Function(m[1]);
 });
+
+test('dashboard worker truth matches the status tool, no execution claim', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./worker.js', import.meta.url), 'utf8');
+  for (const lit of ["worker: 'not_activated'", "worker_note: 'no autonomous coding worker or daemon is running'", "task_backend: 'allowlisted_workflow_dispatcher_owner_approval_required_no_model_coder'"]) {
+    assert.ok(src.includes(lit), 'status tool changed: ' + lit);
+  }
+  const dsrc = readFileSync(new URL('./dashboard.js', import.meta.url), 'utf8');
+  for (const lit of ["worker: 'not_activated'", "worker_note: 'no autonomous coding worker or daemon is running'", "task_backend: 'allowlisted_workflow_dispatcher_owner_approval_required_no_model_coder'", 'dispatch_configured']) {
+    assert.ok(dsrc.includes(lit), 'dashboard missing: ' + lit);
+  }
+  assert.ok(!dsrc.includes('task_execution_enabled'), 'old misleading flag still present');
+});
