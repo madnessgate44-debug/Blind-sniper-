@@ -10,7 +10,7 @@ class AuditReceiptJsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_node_audit_receipt_tests_pass(self):
         proc = subprocess.run(
-            ["node", "--test", "worker/audit_receipt.test.mjs"],
+            ["node", "--test", "worker/audit_receipt.test.mjs", "worker/dashboard.test.mjs"],
             cwd=ROOT,
             capture_output=True,
             text=True,
