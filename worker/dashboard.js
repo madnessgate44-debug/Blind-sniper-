@@ -145,7 +145,8 @@ export async function hasSession(request, env) {
   return (await env.OAUTH_KV.get('dash_session:' + id)) !== null;
 }
 
-export const DASH_PATHS = ['/dashboard', '/callback/approve/dash', '/api/receipts', '/api/state'];
+export const DASH_PATHS = ['/dashboard', '/callback/approve', '/api/receipts', '/api/state'];
+const CALLBACK = '/callback/approve'; // the only callback URL registered with the GitHub OAuth app
 
 export async function handleDashboard(request, env, deps) {
   const { fetchImpl, now, randomHex } = deps;
@@ -156,17 +157,16 @@ export async function handleDashboard(request, env, deps) {
   const ghApi = env.GITHUB_API_BASE || 'https://api.github.com';
   if (request.method !== 'GET' || !DASH_PATHS.includes(path)) return null;
 
-  if (path === '/callback/approve/dash') {
+  if (path === CALLBACK) {
     const code = url.searchParams.get('code');
     const state = url.searchParams.get('state');
-    if (!code || !state) return new Response('Bad Request', { status: 400 });
-    const ok = await env.OAUTH_KV.get('dash_state:' + state);
+    // Shared callback: only handle states this dashboard issued; task approvals fall through.
+    if (!code || !state || (await env.OAUTH_KV.get('dash_state:' + state)) === null) return null;
     await env.OAUTH_KV.delete('dash_state:' + state);
-    if (!ok) return new Response('Bad Request: invalid or expired state', { status: 400 });
     const tr = await fetchImpl(`${ghBase}/login/oauth/access_token`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'bs-mcp-status' },
-      body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code, redirect_uri: base + '/callback/approve/dash' })
+      body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code, redirect_uri: base + CALLBACK })
     });
     const td = tr.ok ? await tr.json() : {};
     if (!td.access_token) return new Response('Login failed', { status: 401 });
@@ -189,7 +189,7 @@ export async function handleDashboard(request, env, deps) {
     await env.OAUTH_KV.put('dash_state:' + state, '1', { expirationTtl: 600 });
     const a = new URL(`${ghBase}/login/oauth/authorize`);
     a.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
-    a.searchParams.set('redirect_uri', base + '/callback/approve/dash');
+    a.searchParams.set('redirect_uri', base + CALLBACK);
     a.searchParams.set('state', state);
     a.searchParams.set('scope', 'read:user');
     return Response.redirect(a.toString(), 302);

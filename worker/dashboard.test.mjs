@@ -66,13 +66,13 @@ test('callback: non-owner is refused, owner gets a session cookie', async () => 
   const kv = new FakeKV(); const env = mkEnv(kv);
   const f = (login) => async (u) => String(u).includes('access_token') ? Response.json({ access_token: 't' }) : Response.json({ login });
   await kv.put('dash_state:' + hex(16), '1');
-  const bad = await handleDashboard(req('/callback/approve/dash?code=c&state=' + hex(16)), env, deps(f('mallory')));
+  const bad = await handleDashboard(req('/callback/approve?code=c&state=' + hex(16)), env, deps(f('mallory')));
   assert.equal(bad.status, 403);
   await kv.put('dash_state:' + hex(16), '1');
-  const good = await handleDashboard(req('/callback/approve/dash?code=c&state=' + hex(16)), env, deps(f('Owner')));
+  const good = await handleDashboard(req('/callback/approve?code=c&state=' + hex(16)), env, deps(f('Owner')));
   assert.equal(good.status, 302);
   assert.match(good.headers.get('Set-Cookie'), /bs_dash=a{32}; .*HttpOnly/);
-  assert.equal((await handleDashboard(req('/callback/approve/dash?code=c&state=zzz'), env, deps(f('owner')))).status, 400);
+  assert.equal((await handleDashboard(req('/callback/approve?code=c&state=zzz'), env, deps(f('owner')))), null);
 });
 
 test('with session: receipts API, state API, page', async () => {
