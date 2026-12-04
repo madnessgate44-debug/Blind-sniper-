@@ -249,6 +249,53 @@ function hasScope(scopes, requiredScope) {
   return scopes.includes(requiredScope);
 }
 
+// Finds the draft pull request that the coder workflow opened for this task's branch.
+// Read-only. Returns null when there is no coder branch, no matching PR, or the lookup fails.
+async function lookupDraftPr({ store, task, env, fetchImpl, timeoutMs }) {
+  try {
+    if (typeof store.coderGetClaim !== 'function') return null;
+    const claim = await store.coderGetClaim(task.id);
+    const branch = claim && claim.result && claim.result.branch;
+    if (typeof branch !== 'string' || branch !== `bs/${task.id}`) return null;
+    const owner = env.GH_OWNER;
+    const repo = env.GH_TASK_REPO;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(
+        `https://api.github.com/repos/${owner}/${repo}/pulls?state=all&per_page=5&head=${encodeURIComponent(owner + ':' + branch)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${env.GH_ACTIONS_TOKEN}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'bs-mcp',
+          },
+          signal: controller.signal,
+        }
+      );
+      if (!response || !response.ok) return null;
+      const list = await response.json();
+      if (!Array.isArray(list)) return null;
+      const pr = list.find(
+        (x) => x && x.head && x.head.ref === branch && x.head.repo && String(x.head.repo.full_name).toLowerCase() === `${owner}/${repo}`.toLowerCase()
+      );
+      if (!pr) return null;
+      return {
+        number: pr.number,
+        html_url: pr.html_url,
+        draft: Boolean(pr.draft),
+        state: pr.state,
+        merged: Boolean(pr.merged_at),
+      };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function callTaskTool(name, args, ctx) {
   const { store, env, fetchImpl, scopes, actor, now, randomHex } = ctx;
   const timeoutMs = ctx.timeoutMs || 8000;
@@ -764,6 +811,7 @@ export async function callTaskTool(name, args, ctx) {
                 conclusion: task.run?.conclusion || null,
                 html_url: task.run?.html_url || null,
                 jobs,
+                pull_request: await lookupDraftPr({ store, task, env, fetchImpl, timeoutMs }),
                 coder: await (async () => {
                   let coder = null;
                   if (typeof store.coderGetClaim === 'function') {
@@ -855,4 +903,4 @@ export async function callTaskTool(name, args, ctx) {
     console.error(`Internal error in callTaskTool for ${name}:`, e);
     return { ok: false, error: 'internal_error' };
   }
-                              }
+}

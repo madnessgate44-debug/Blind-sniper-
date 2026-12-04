@@ -157,3 +157,25 @@ test('scope rejection writes a receipt before returning insufficient_scope', asy
   assert.ok(block.includes("outcome: 'error_insufficient_scope'"));
   assert.ok(block.indexOf('storeReceipt') < block.indexOf('return insufficientScope'));
 });
+
+test('get_task_result returns the draft PR for the coder branch, and null when none or lookup fails', async () => {
+  const { callTaskTool } = await import('./tools_task.js');
+  const task = { id: 'task_0123456789abcdef01234567', status: 'completed', run_id: '9', run: { conclusion: 'success', html_url: 'https://run' }, kind: 'coder_change' };
+  const store = {
+    getTask: async () => task,
+    coderGetClaim: async () => ({ state: 'result_recorded', result: { branch: 'bs/task_0123456789abcdef01234567', diff_stat: 'd', tests_exit_code: 0, log_sha256: 'x' } }),
+  };
+  const env = { GH_ACTIONS_TOKEN: 't', GH_OWNER: 'own', GH_TASK_REPO: 'rep' };
+  const mkFetch = (prs, prOk = true) => async (url) => {
+    if (String(url).includes('/pulls?')) return prOk ? Response.json(prs) : new Response('no', { status: 500 });
+    return Response.json({ jobs: [] });
+  };
+  const ctx = (f) => ({ store, env, fetchImpl: f, scopes: ['mcp:read', 'mcp:task'], actor: 'a', now: () => 'n', randomHex: () => 'ab' });
+  const good = [{ number: 7, html_url: 'https://github.com/own/rep/pull/7', draft: true, state: 'open', merged_at: null, head: { ref: 'bs/task_0123456789abcdef01234567', repo: { full_name: 'own/rep' } } }];
+  const r1 = await callTaskTool('get_task_result', { task_id: 'task_0123456789abcdef01234567' }, ctx(mkFetch(good)));
+  assert.equal(r1.ok, true);
+  assert.deepEqual(r1.data.pull_request, { number: 7, html_url: 'https://github.com/own/rep/pull/7', draft: true, state: 'open', merged: false });
+  const other = [{ number: 8, html_url: 'h', draft: true, state: 'open', head: { ref: 'bs/other', repo: { full_name: 'own/rep' } } }];
+  assert.equal((await callTaskTool('get_task_result', { task_id: 'task_0123456789abcdef01234567' }, ctx(mkFetch(other)))).data.pull_request, null);
+  assert.equal((await callTaskTool('get_task_result', { task_id: 'task_0123456789abcdef01234567' }, ctx(mkFetch([], false)))).data.pull_request, null);
+});
