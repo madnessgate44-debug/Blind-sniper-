@@ -7,6 +7,7 @@ import { handleCoderRequest } from './coder_routes.js';
 import { makeCoderDeps } from './coder_wiring.js';
 import { withPlanProvider } from './plan_wiring.js';
 import { buildReceipt, receiptLogLine, withReceipt } from './audit_receipt.js';
+import { storeReceipt, handleDashboard } from './dashboard.js';
 export { TaskStoreDO } from './do_entry.js';
 
 const BASE = 'https://bs-mcp-status.madnessgate44.workers.dev';
@@ -111,6 +112,7 @@ const apiHandler = {
       if (toolName === 'blind_sniper_status') {
         const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: 'success', tsUtc });
         console.log(receiptLogLine(receipt));
+        await storeReceipt(env.OAUTH_KV, receipt);
 
         const statusData = {
           service: 'blind-sniper',
@@ -145,6 +147,7 @@ const apiHandler = {
         const res = await callTaskTool(toolName, params?.arguments ?? {}, withPlanProvider(tctx));
         const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: res.ok ? 'success' : `error_${res.error}`, tsUtc });
         console.log(receiptLogLine(receipt));
+        await storeReceipt(env.OAUTH_KV, receipt);
 
         const result = {
           content: [
@@ -169,6 +172,7 @@ const apiHandler = {
         const res = await callTool(toolName, params?.arguments ?? {}, env, fetch);
         const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: res.ok ? 'success' : `error_${res.error}`, tsUtc });
         console.log(receiptLogLine(receipt));
+        await storeReceipt(env.OAUTH_KV, receipt);
 
         const result = {
           content: [
@@ -189,7 +193,9 @@ const apiHandler = {
         });
       }
 
-      console.log(receiptLogLine(buildReceipt({ requestId, actor, scope, tool: toolName, outcome: 'error_unknown_tool', tsUtc })));
+      const unknownReceipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: 'error_unknown_tool', tsUtc });
+      console.log(receiptLogLine(unknownReceipt));
+      await storeReceipt(env.OAUTH_KV, unknownReceipt);
       return Response.json({
         jsonrpc: '2.0',
         id,
@@ -215,6 +221,9 @@ const defaultHandler = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const oauth = env.OAUTH_PROVIDER;
+
+    const dashRes = await handleDashboard(request, { ...env, PUBLIC_BASE: BASE }, { fetchImpl: fetch, now: () => new Date().toISOString(), randomHex: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2,'0')).join('') });
+    if (dashRes) return dashRes;
 
     if (url.pathname === "/approve" || url.pathname === "/approve/confirm" || url.pathname === "/callback/approve") {
       const approveRes = await handleApprove(request, { ...env, PUBLIC_BASE: BASE }, { store: env.TASKS.get(env.TASKS.idFromName('main')), fetchImpl: fetch, now: () => new Date().toISOString(), randomHex: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2,'0')).join('') });
