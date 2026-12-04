@@ -144,7 +144,12 @@ const apiHandler = {
       if (TASK_TOOLS.some(t => t.name === toolName)) {
         const store = env.TASKS.get(env.TASKS.idFromName('main'));
         const tctx = {store, env, fetchImpl: fetch, scopes: scope, actor, now: () => new Date().toISOString(), randomHex: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2,'0')).join('')};
-        if (!taskToolScopeOk(toolName, scope)) { return insufficientScope(ctx.auth, ['mcp:read', 'mcp:task'], 'mcp:task scope required for this tool'); }
+        if (!taskToolScopeOk(toolName, scope)) {
+          const scopeReceipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: 'error_insufficient_scope', tsUtc });
+          console.log(receiptLogLine(scopeReceipt));
+          await storeReceipt(env.OAUTH_KV, scopeReceipt);
+          return insufficientScope(ctx.auth, ['mcp:read', 'mcp:task'], 'mcp:task scope required for this tool');
+        }
         const res = await callTaskTool(toolName, params?.arguments ?? {}, withPlanProvider(tctx));
         const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: res.ok ? 'success' : `error_${res.error}`, tsUtc });
         console.log(receiptLogLine(receipt));
