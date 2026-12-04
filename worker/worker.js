@@ -6,6 +6,7 @@ import { handleApprove } from './approve.js';
 import { handleCoderRequest } from './coder_routes.js';
 import { makeCoderDeps } from './coder_wiring.js';
 import { withPlanProvider } from './plan_wiring.js';
+import { buildReceipt, receiptLogLine, withReceipt } from './audit_receipt.js';
 export { TaskStoreDO } from './do_entry.js';
 
 const BASE = 'https://bs-mcp-status.madnessgate44.workers.dev';
@@ -108,15 +109,8 @@ const apiHandler = {
       const scope = ctx.auth?.scope ?? [];
 
       if (toolName === 'blind_sniper_status') {
-        console.log(JSON.stringify({
-          audit: true,
-          event: 'tools/call',
-          request_id: requestId,
-          actor,
-          scope,
-          ts_utc: tsUtc,
-          outcome: 'success'
-        }));
+        const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: 'success', tsUtc });
+        console.log(receiptLogLine(receipt));
 
         const statusData = {
           service: 'blind-sniper',
@@ -133,14 +127,14 @@ const apiHandler = {
         return Response.json({
           jsonrpc: '2.0',
           id,
-          result: {
+          result: withReceipt({
             content: [
               {
                 type: 'text',
                 text: JSON.stringify(statusData)
               }
             ]
-          }
+          }, receipt)
         });
       }
 
@@ -149,16 +143,8 @@ const apiHandler = {
         const tctx = {store, env, fetchImpl: fetch, scopes: scope, actor, now: () => new Date().toISOString(), randomHex: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2,'0')).join('')};
         if (!taskToolScopeOk(toolName, scope)) { return insufficientScope(ctx.auth, ['mcp:read', 'mcp:task'], 'mcp:task scope required for this tool'); }
         const res = await callTaskTool(toolName, params?.arguments ?? {}, withPlanProvider(tctx));
-        console.log(JSON.stringify({
-          audit: true,
-          event: 'tools/call',
-          request_id: requestId,
-          actor,
-          scope,
-          ts_utc: tsUtc,
-          tool: toolName,
-          outcome: res.ok ? 'success' : `error_${res.error}`
-        }));
+        const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: res.ok ? 'success' : `error_${res.error}`, tsUtc });
+        console.log(receiptLogLine(receipt));
 
         const result = {
           content: [
@@ -175,22 +161,14 @@ const apiHandler = {
         return Response.json({
           jsonrpc: '2.0',
           id,
-          result
+          result: withReceipt(result, receipt)
         });
       }
 
       if (TOOLS.some(t => t.name === toolName)) {
         const res = await callTool(toolName, params?.arguments ?? {}, env, fetch);
-        console.log(JSON.stringify({
-          audit: true,
-          event: 'tools/call',
-          request_id: requestId,
-          actor,
-          scope,
-          ts_utc: tsUtc,
-          tool: toolName,
-          outcome: res.ok ? 'success' : `error_${res.error}`
-        }));
+        const receipt = buildReceipt({ requestId, actor, scope, tool: toolName, outcome: res.ok ? 'success' : `error_${res.error}`, tsUtc });
+        console.log(receiptLogLine(receipt));
 
         const result = {
           content: [
@@ -207,19 +185,11 @@ const apiHandler = {
         return Response.json({
           jsonrpc: '2.0',
           id,
-          result
+          result: withReceipt(result, receipt)
         });
       }
 
-      console.log(JSON.stringify({
-        audit: true,
-        event: 'tools/call',
-        request_id: requestId,
-        actor,
-        scope,
-        ts_utc: tsUtc,
-        outcome: 'error_unknown_tool'
-      }));
+      console.log(receiptLogLine(buildReceipt({ requestId, actor, scope, tool: toolName, outcome: 'error_unknown_tool', tsUtc })));
       return Response.json({
         jsonrpc: '2.0',
         id,
