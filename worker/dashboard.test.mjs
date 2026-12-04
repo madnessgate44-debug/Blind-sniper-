@@ -147,3 +147,13 @@ test('401 on /mcp writes one rejection receipt per reason per window, no body or
   assert.ok(!JSON.stringify([...kv.m.entries()]).includes('SECRETTOKEN'));
   assert.ok(!JSON.stringify([...kv.m.entries()]).includes('secret'));
 });
+
+test('scope rejection writes a receipt before returning insufficient_scope', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./worker.js', import.meta.url), 'utf8');
+  const i = src.indexOf('if (!taskToolScopeOk(toolName, scope))');
+  assert.ok(i > 0);
+  const block = src.slice(i, i + 700);
+  assert.ok(block.includes("outcome: 'error_insufficient_scope'"));
+  assert.ok(block.indexOf('storeReceipt') < block.indexOf('return insufficientScope'));
+});
