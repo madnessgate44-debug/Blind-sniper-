@@ -1,0 +1,1 @@
+Control proof: this file was requested through Claude via the Blind Sniper MCP connector.
