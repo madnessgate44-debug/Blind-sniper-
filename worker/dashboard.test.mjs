@@ -127,3 +127,23 @@ test('dashboard worker truth matches the status tool, no execution claim', async
   }
   assert.ok(!dsrc.includes('task_execution_enabled'), 'old misleading flag still present');
 });
+
+test('401 on /mcp writes one rejection receipt per reason per window, no body or token stored', async () => {
+  const { recordRejection } = await import('./reject_receipt.js');
+  const kv = new FakeKV();
+  const env = { OAUTH_KV: kv };
+  const mk = (headers) => new Request('https://x.example/mcp', { method: 'POST', headers, body: '{"secret":"body"}' });
+  const t0 = () => new Date(Date.UTC(2026, 11, 4, 12, 0, 0));
+  assert.equal(await recordRejection(mk({}), new Response(null, { status: 401 }), env, t0), true);
+  assert.equal(await recordRejection(mk({}), new Response(null, { status: 401 }), env, t0), false);
+  assert.equal(await recordRejection(mk({ authorization: 'Bearer SECRETTOKEN' }), new Response(null, { status: 401 }), env, t0), true);
+  assert.equal(await recordRejection(mk({}), new Response(null, { status: 200 }), env, t0), false);
+  assert.equal(await recordRejection(new Request('https://x.example/other'), new Response(null, { status: 401 }), env, t0), false);
+  const later = () => new Date(Date.UTC(2026, 11, 4, 12, 11, 0));
+  assert.equal(await recordRejection(mk({}), new Response(null, { status: 401 }), env, later), true);
+  const all = await listReceipts(kv, { limit: 50 });
+  assert.equal(all.receipts.length, 3);
+  assert.deepEqual(all.receipts.map((r) => r.outcome).sort(), ['error_unauthorized_invalid_token', 'error_unauthorized_no_token', 'error_unauthorized_no_token']);
+  assert.ok(!JSON.stringify([...kv.m.entries()]).includes('SECRETTOKEN'));
+  assert.ok(!JSON.stringify([...kv.m.entries()]).includes('secret'));
+});
